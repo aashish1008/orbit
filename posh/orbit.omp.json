@@ -43,7 +43,7 @@
           "type": "python",
           "style": "plain",
           "foreground": "p:yellow",
-          "template": "  {{ if .Venv }}{{ .Venv }}{{ else }}{{ .Full }}{{ end }} <p:gray>·</>",
+          "template": " 󰏚 {{ if .Venv }}{{ .Venv }}{{ else }}{{ .Full }}{{ end }} <p:gray>·</>",
           "options": {
             "display_mode": "environment",
             "fetch_virtual_env": true,
