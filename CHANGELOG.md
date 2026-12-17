@@ -4,6 +4,7 @@
 
 - Prompt: the git branch now shows in repos on the Windows drive (`/mnt/c/...`) even when Windows Git (`git.exe`) isn't on the WSL PATH (falls back to Linux git)
 - Prompt: shows which git account the repo uses, as `Your Name (label)` (e.g. `personal` or `work`), matched from `~/.config/git/accounts`
+- Prompt: today's date (DD/MM/YYYY) on the right of the input line, under the time
 
 ## 1.0.1 (17/12/2026)
 

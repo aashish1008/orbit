@@ -139,6 +139,20 @@
           "template": "❯"
         }
       ]
+    },
+    {
+      "type": "rprompt",
+      "segments": [
+        {
+          "type": "time",
+          "style": "plain",
+          "foreground": "p:gray",
+          "template": "\uf073 {{ .CurrentDate | date .Format }}",
+          "options": {
+            "time_format": "02/01/2006"
+          }
+        }
+      ]
     }
   ],
   "secondary_prompt": {
