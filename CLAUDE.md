@@ -17,7 +17,8 @@ whoever edits the repo.
 ```
 install.sh                         the installer (all logic lives here)
 zsh/zshrc                          linked to ~/.zshrc; aliases, gclone/gwho/gaccounts, ssh-agent,
-                                   the `orbit` command (`orbit`, `orbit --reload`, `orbit --help`)
+                                   the `orbit` command (`orbit`, `orbit --reload`, `orbit account`, `orbit --help`)
+bin/orbit-account                  folder → git account rules (includeIf); used by `orbit account` and install.sh
 posh/orbit.omp.json                oh-my-posh theme, linked to ~/.config/posh/orbit.omp.json
 windows/install_nerd_font.ps1      per-user font install on Windows (no admin)
 windows/configure_windows_apps.py  edits Windows Terminal + VS Code settings.json (JSONC-safe)
@@ -118,7 +119,21 @@ label|name|email|host|alias|folder|keyfile|settings_url
 
 - Account 1 is the default: global `user.name` and `user.email`, empty folder.
 - Other accounts get `~/.config/git/accounts.d/<label>.gitconfig`, included
-  with `includeIf.gitdir:<folder>/`.
+  with `includeIf.gitdir:<folder>/`. The default account gets one only when a
+  folder rule needs it (e.g. a personal folder inside a work folder).
+- **Folder rules** (the `includeIf` entries pointing into `accounts.d/`) are
+  owned by `bin/orbit-account`; don't write them with `git config` directly.
+  It keeps them sorted widest folder first, deepest last (git uses the last
+  matching include, so the most specific folder wins), reads them with
+  `--null` (paths can contain spaces) and removes them with
+  `--remove-section` (so no empty sections are left to reuse).
+- `install.sh` uses `orbit-account --dump` before rewriting accounts and
+  `--restore` after: main folders, extra folders from the questions, and
+  rules added with `orbit account` are written back; rules for labels that
+  no longer exist are dropped.
+- Test folder rules without touching your real `~/.gitconfig`: give
+  `bin/orbit-account` a temp `HOME` with an accounts file, then run
+  `git -C <repo> config user.email` to see which rule git applied.
 - The SSH config is a managed block between `# >>> orbit git accounts >>>` and
   `# <<< orbit git accounts <<<`. Replace only that block; never touch the
   user's other SSH config.

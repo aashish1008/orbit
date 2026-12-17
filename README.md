@@ -127,7 +127,7 @@ Extract the zip and double-click **`Install-Orbit.cmd`**. It copies orbit into `
 
 1. **Install everything?** `y` for all, `n` to type numbers (`1 3 4 5 9`, `1,3`, or `2-6`), `q` to quit. If you pick items that need others (for example oh-my-posh without the Nerd Font), it warns you.
 2. **sudo password:** your **Ubuntu** password. Nothing shows as you type; that's normal.
-3. **Git accounts:** how many, whether to protect keys with a passphrase, then for each account: label (`personal`, `work`), provider (`1` GitHub, `2` GitLab, `3` Azure DevOps, `4` Bitbucket), name, email, and for extra accounts the folder their repos live in (default `~/<label>`).
+3. **Git accounts:** how many, whether to protect keys with a passphrase, then for each account: label (`personal`, `work`), provider (`1` GitHub, `2` GitLab, `3` Azure DevOps, `4` Bitbucket), name, email, and for extra accounts the folder their repos live in (default `~/<label>`) plus any other folders, such as office repos on the Windows drive (blank to skip).
 4. **Add each SSH key:** the public key is copied to your clipboard and the provider's "add SSH key" page opens.
    - Sign in to **that** account in the browser.
    - Paste the key with **Ctrl+V**, give it a title (e.g. `laptop-wsl`), and save.
@@ -176,11 +176,29 @@ gclone git@github.com:<org>/<repo>.git
 
 ### Repos outside the account folders
 
-Repos elsewhere (e.g. under `/mnt/c/...`) use the **default** identity. To make a whole folder use another account:
+Repos outside an account's folder (for example office repos under `/mnt/c/...`) use the **default** account. To pick the account for a folder and every repo inside it, go there and run `orbit account`:
 
 ```bash
-git config --global "includeIf.gitdir:/path/to/folder/.path" ~/.config/git/accounts.d/<label>.gitconfig
+cd "/mnt/c/Users/<windows-user>/Documents/Office Projects"
+orbit account work          # every repo in here now commits as "work"
 ```
+
+| Command | What it does |
+|---|---|
+| `orbit account` | shows which account this folder uses, and why (default account or a folder rule) |
+| `orbit account <label>` | makes this folder, and every repo in it, use `<label>` |
+| `orbit account <label> <folder>` | same, for another folder (a pasted Windows path like `C:\Users\…` works too) |
+| `orbit account --list` | every folder rule |
+| `orbit account --remove [folder]` | removes the rule for this folder (or the one given) |
+
+The most specific folder wins, so you can keep a personal project inside a work folder:
+
+```
+…/Office Projects        → work
+…/Office Projects/side   → personal   (orbit account personal, run inside side)
+```
+
+The prompt shows the account on your next Enter. A repo that sets its own email in `.git/config` overrides every folder rule; `orbit account` warns you when that's the case.
 
 ### Helpers
 
@@ -188,6 +206,7 @@ git config --global "includeIf.gitdir:/path/to/folder/.path" ~/.config/git/accou
 |---|---|
 | `gwho` | name, email and remote the current repo will use (the prompt also shows the account as `Your Name (label)`) |
 | `gaccounts` | all configured accounts |
+| `orbit account` | which account this folder uses; see [Repos outside the account folders](#repos-outside-the-account-folders) |
 | `ssh -T git@github.com` | tests an SSH login (use the alias, e.g. `git@github-work`, for extra accounts) |
 
 To change accounts later, run `./install.sh`, pick `2`, and answer `y` to "Set them up again?". Private keys never leave `~/.ssh`.
@@ -285,7 +304,7 @@ Set these before `./install.sh`, e.g. `YES=1 ./install.sh`:
 | VS Code ✗ with winget error `0x8a15000f` | admin PowerShell: `winget source reset --force` then `winget source update`, or install VS Code from code.visualstudio.com; then pick `6` |
 | `code: command not found` in WSL | VS Code was installed without **Add to PATH**: reinstall it, tick that option, open a new terminal |
 | `SSH login failed` | check the key was added to the **right** account, then test with `ssh -T git@<host-or-alias>` |
-| Commits show the wrong email | run `gwho`; move the repo into the account's folder, or see [Repos outside the account folders](#repos-outside-the-account-folders) |
+| Commits show the wrong email | run `orbit account` in the repo; fix it with `orbit account <label>` (see [Repos outside the account folders](#repos-outside-the-account-folders)) |
 | Claude skills ✗ with "Claude Code isn't installed" | re-run `./install.sh` and pick `11 12` |
 | Claude skills don't show up in Claude | start a new `claude` session; check with `claude plugin list` |
 | herdr panes still show the old prompt | herdr keeps its panes running, so they started before the install: type `orbit --reload` in each pane, or open a new pane |
@@ -331,6 +350,7 @@ install.sh                         main installer (each step independent; summar
 VERSION, CHANGELOG.md, LICENSE     release info
 assets/                            logo (SVG), icon, social preview image
 zsh/zshrc                          shell config and git-account helpers
+bin/orbit-account                  `orbit account`: which git account each folder uses
 claude/skills_catalog.txt          Claude skills offered, by category and pack
 posh/orbit.omp.json                oh-my-posh theme
 windows/install_from_windows.ps1   copies orbit into WSL and runs install.sh
