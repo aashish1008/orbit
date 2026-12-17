@@ -283,6 +283,14 @@ valid_count()    { [[ "$1" =~ ^[1-9]$ ]] || { log_err "enter a number from 1 to 
 valid_label()    { [[ "$1" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { log_err "use lowercase letters, digits, - or _ (e.g. personal, work)"; return 1; }; }
 valid_email()    { [[ "$1" =~ ^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$ ]] || { log_err "that doesn't look like an email"; return 1; }; }
 valid_provider() { [[ "$1" =~ ^[1-4]$ ]] || { log_err "enter 1, 2, 3 or 4"; return 1; }; }
+# Trim spaces and surrounding quotes; turn a pasted Windows path (C:\…) into /mnt/c/….
+clean_path() {
+  local p="$1"
+  p="${p#"${p%%[![:space:]]*}"}"; p="${p%"${p##*[![:space:]]}"}"
+  [[ "$p" == \"*\" || "$p" == \'*\' ]] && p="${p:1:${#p}-2}"
+  if [[ "$p" =~ ^[A-Za-z]:[\\/] ]] && have wslpath; then p="$(wslpath -u "$p" 2>/dev/null || printf '%s' "$p")"; fi
+  printf '%s' "${p%/}"
+}
 # shellcheck disable=SC2088  # literal "~/" is intended here
 valid_folder()   { [[ "$1" == "~/"* || "$1" == /* ]] || { log_err "use an absolute path or one starting with ~/"; return 1; }; }
 
@@ -312,7 +320,7 @@ setup_git_accounts() {
   local use_pass=0
   ask_yes_no "Protect the SSH keys with a passphrase? (recommended; asked once per boot)" && use_pass=1
 
-  local -a rows=()
+  local -a rows=() extra_rules=()
   local -A seen_label=() seen_host=()
   local i label name email pchoice host alias folder key keytype settings default_label default_name
   default_name="$(git config --global user.name || true)"
@@ -352,6 +360,19 @@ setup_git_accounts() {
       ask folder "Folder for this account's repos" "~/$label" valid_folder || return 1
       folder="${folder/#\~/$HOME}"; folder="${folder%/}"
       mkdir -p "$folder"
+      # More folders for this account, e.g. office repos on the Windows drive.
+      local extra
+      while true; do
+        printf '    Another folder for %s repos, e.g. on the Windows drive (blank to skip): ' "$label"
+        read -r -u 3 extra || break
+        extra="$(clean_path "$extra")"
+        [[ -z "$extra" ]] && break
+        valid_folder "$extra" || continue
+        extra="${extra/#\~/$HOME}"
+        [[ -d "$extra" ]] || { log_err "folder not found: $extra"; continue; }
+        extra_rules+=("$(realpath "$extra")|$label")
+        log_ok "repos under $extra will use $label"
+      done
     fi
 
     # The first account on a host uses the real host name; later ones get an alias.
@@ -376,6 +397,17 @@ setup_git_accounts() {
     rows+=("$label|$name|$email|$host|$alias|$folder|$key|$settings")
   done
   exec 3<&-   # questions done; reopened below for the "add your key" pauses
+
+  # ---- keep folder rules added with `orbit account` (not the accounts' main folders) ----
+  local acct_tool="$ORBIT_DIR/bin/orbit-account" r l f
+  local -a keep_rules=()
+  if [[ -s "$ACCOUNTS_FILE" ]]; then
+    local -A old_main=()
+    while IFS='|' read -r l _ _ _ _ f _; do [[ -n "$f" ]] && old_main["$f|$l"]=1; done <"$ACCOUNTS_FILE"
+    while IFS= read -r r; do
+      [[ -n "$r" && -z "${old_main[$r]:-}" ]] && keep_rules+=("$r")
+    done < <(bash "$acct_tool" --dump 2>/dev/null)
+  fi
 
   # ---- write state ----
   printf '%s\n' "${rows[@]}" >"$ACCOUNTS_FILE"
@@ -416,12 +448,9 @@ setup_git_accounts() {
   done
 
   # ---- git identities ----
-  # Remove includeIf entries from a previous run, then write fresh ones.
-  local key_name
-  while read -r key_name _; do
-    [[ -n "$key_name" ]] && git config --global --unset-all "$key_name" 2>/dev/null
-  done < <(git config --global --get-regexp '^includeif\..*\.path$' 2>/dev/null | grep -F "$ACCOUNTS_GITCONFIG_DIR" || true)
+  # Fresh include files; the folder rules are rewritten below by bin/orbit-account.
   rm -rf "$ACCOUNTS_GITCONFIG_DIR"; mkdir -p "$ACCOUNTS_GITCONFIG_DIR"
+  local -a folder_rules=()
 
   local first=1
   for row in "${rows[@]}"; do
@@ -440,9 +469,14 @@ setup_git_accounts() {
         [[ "$host" != ssh.dev.azure.com ]] && printf '  insteadOf = https://%s/\n' "$host"
       fi
     } >"$inc"
-    git config --global "includeIf.gitdir:$folder/.path" "$inc"
+    folder_rules+=("$folder|$label")
   done
+  # Replace orbit's includeIf rules: main folders, extra folders, and rules kept
+  # from `orbit account` (sorted so the deepest folder wins; unknown labels dropped).
+  printf '%s\n' "${folder_rules[@]}" "${extra_rules[@]}" "${keep_rules[@]}" \
+    | bash "$acct_tool" --restore || { log_err "could not write the folder rules"; return 1; }
   log_ok "git identities configured"
+  bash "$acct_tool" --list | sed 's/^/  /'
 
   # ---- add each public key to its provider and test it ----
   { exec 3<"$tty_in"; } 2>/dev/null || true
@@ -486,6 +520,7 @@ setup_git_accounts() {
       log_info "  $label: repos under ${folder/#$HOME/\~}  -> cd ${folder/#$HOME/\~} && gclone git@$host:<owner>/<repo>.git"
     fi
   done
+  log_info "  any other folder: cd into it and run  orbit account <label>  (orbit account --help)"
   return 0
 }
 

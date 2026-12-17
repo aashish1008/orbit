@@ -9,6 +9,9 @@
 - Running `./install.sh` from the Windows drive a second time no longer fails with "Permission denied" while copying to `~/orbit` (read-only git files from the earlier copy are now replaced). The same fix applies to the `Install-Orbit.cmd` launcher
 - The installer reloads your shell when it finishes, so the new setup works without reopening the terminal (`ORBIT_NO_RELOAD=1` turns this off)
 - New `orbit --reload` restarts the shell with the latest orbit config (`orbit` alone still goes to `~/orbit`). It replaces the `reload` alias, which is removed. Shells still running 1.0.x need one `exec zsh` first; `source ~/.zshrc` in such a shell now also works
+- New `orbit account`: pick which git account a folder and every repo in it uses (`orbit account work`), see why a folder uses an account, list or remove folder rules. The most specific folder wins, so a personal folder can sit inside a work folder
+- Git accounts setup also asks for other folders per account (e.g. office repos on the Windows drive); pasted Windows paths are accepted
+- Re-running git accounts setup keeps folder rules added with `orbit account`, and now also removes old rules for folders with spaces in their path
 - Shells that were already open (other tabs, herdr panes) show a one-time notice to type `orbit --reload` when orbit's shell config changes
 
 ## 1.0.2 (17/12/2026)
