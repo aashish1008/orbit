@@ -75,6 +75,21 @@ gwho() {
   echo "email: $(git config user.email)"
   local r; r="$(git remote get-url origin 2>/dev/null)" && echo "remote: $r"
 }
+# Prompt: ORBIT_GIT_ACCOUNT = "<name> (<label>)" of the account this folder uses,
+# matched by user.email against ~/.config/git/accounts. Runs before oh-my-posh.
+_orbit_git_account() {
+  local f="$HOME/.config/git/accounts" email label name e rest
+  ORBIT_GIT_ACCOUNT=""
+  email="$(git config user.email 2>/dev/null)"
+  if [[ -n "$email" && -f "$f" ]]; then
+    while IFS='|' read -r label name e rest; do
+      [[ "$e" == "$email" ]] && { ORBIT_GIT_ACCOUNT="$name ($label)"; break; }
+    done <"$f"
+  fi
+  [[ -z "$ORBIT_GIT_ACCOUNT" ]] && ORBIT_GIT_ACCOUNT="$(git config user.name 2>/dev/null)"
+  export ORBIT_GIT_ACCOUNT
+}
+precmd_functions=(_orbit_git_account "${precmd_functions[@]}")
 alias gaccounts='column -t -s"|" -N LABEL,NAME,EMAIL,HOST,ALIAS,FOLDER,KEY,URL ~/.config/git/accounts 2>/dev/null | cut -c1-140'
 
 # ---------- aliases --------------------------------------------------------------
