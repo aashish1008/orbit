@@ -135,6 +135,8 @@ label|name|email|host|alias|folder|keyfile|settings_url
 - There is no `transient_prompt`: past prompts keep the full design on purpose.
 - Branch truncation uses `branch_template` (the old `branch_max_length` was removed upstream).
 - The right-hand block uses `overflow: hide`, so narrow terminals don't wrap.
+- The date (`02/01/2006`, i.e. DD/MM/YYYY) is an `rprompt` block, so it sits
+  on the input line under the time. Preview it with `oh-my-posh print right`.
 - The git account (`Your Name (label)`) comes from `$ORBIT_GIT_ACCOUNT`, set
   by `_orbit_git_account` in `zsh/zshrc` (a `precmd` hook that must run
   before oh-my-posh's). It matches `git config user.email` to the accounts

@@ -41,7 +41,7 @@
 | 2 | **Git accounts (SSH)** | Any number of accounts (GitHub, GitLab, Azure DevOps, Bitbucket), each with its own SSH key and per-folder identity |
 | 3 | **zsh** | Default shell, with autosuggestions and syntax highlighting |
 | 4 | **Nerd Font** | JetBrainsMono Nerd Font on Windows and Linux, for prompt icons |
-| 5 | **oh-my-posh** | The orbit prompt: Gruvbox colours, git status, git account (e.g. `Your Name (work)`), conda env, exit code, command duration |
+| 5 | **oh-my-posh** | The orbit prompt: Gruvbox colours, git status, git account (e.g. `Your Name (work)`), conda env, exit code, command duration, time and date |
 | 6 | **VS Code** | Checks VS Code on Windows and adds the WSL, Python and Jupyter extensions |
 | 7 | **Terminal look** | Sets Windows Terminal and the VS Code terminal to the Nerd Font, with a Gruvbox Dark scheme |
 | 8 | **Miniconda** | Python and conda environments in `~/miniconda3` |
@@ -55,7 +55,7 @@ The prompt looks like this:
 
 ```
 ╭─  myenv ·  my-project ·  feature/login  +2  ?3 ~1 ·  Your Name (work)   ✗ 1  ⏳ 4.2s  🕐 14:20
-╰─❯
+╰─❯                                                                               📅 17/12/2026
 ```
 
 ---
