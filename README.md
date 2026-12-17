@@ -141,7 +141,7 @@ Extract the zip and double-click **`Install-Orbit.cmd`**. It copies orbit into `
 
 ## After installing
 
-1. **Close Windows Terminal completely and open it again.** This loads zsh, the font, the colours and the prompt.
+1. **Your shell reloads by itself** when the installer finishes, with the new prompt and settings. In other tabs or herdr panes that were already open, type `reload` (orbit reminds you on their next prompt). If icons show as boxes, close Windows Terminal completely and open it again, so it picks up the new font.
 2. Run `claude` to sign in to Claude Code.
 3. In a project folder, run `code .`. The first time, VS Code installs its VS Code Server inside WSL, then opens with **WSL: Ubuntu** in the bottom-left corner.
 4. In a repo, run `gwho` to check which git identity it uses.
@@ -269,6 +269,7 @@ Set these before `./install.sh`, e.g. `YES=1 ./install.sh`:
 | `NERD_FONT`, `NERD_FONT_FACE` | use another Nerd Font |
 | `ORBIT_REPO=<git url>` | repo to clone when installing with `curl … \| bash` |
 | `ORBIT_DIR=<path>` | where orbit lives (default `~/orbit`) |
+| `ORBIT_NO_RELOAD=1` | don't replace the installer with a fresh zsh at the end |
 
 ---
 
@@ -287,6 +288,7 @@ Set these before `./install.sh`, e.g. `YES=1 ./install.sh`:
 | Commits show the wrong email | run `gwho`; move the repo into the account's folder, or see [Repos outside the account folders](#repos-outside-the-account-folders) |
 | Claude skills ✗ with "Claude Code isn't installed" | re-run `./install.sh` and pick `11 12` |
 | Claude skills don't show up in Claude | start a new `claude` session; check with `claude plugin list` |
+| herdr panes still show the old prompt | herdr keeps its panes running, so they started before the install: type `reload` in each pane, or open a new pane |
 | `claude`, `herdr` or `z` not found | open a new terminal or run `reload` |
 | A step seems stuck | big downloads (font, Miniconda) can take a few minutes; the progress bar or spinner shows it's working |
 | Any item shows ✗ | re-run `./install.sh` and pick just that number; it's safe to repeat |

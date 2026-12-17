@@ -966,8 +966,25 @@ main() {
 
   printf '\n%sSummary%s\n' "$c_blue" "$c_reset"
   printf '  %s\n' "${STEP_RESULTS[@]}"
-  printf '\n%sDone.%s Close and reopen Windows Terminal to load the changes.\n' "$c_green" "$c_reset"
+  printf '\n%sDone.%s\n' "$c_green" "$c_reset"
   printf '  %sRe-run ./install.sh any time to add the things you skipped.%s\n' "$c_gray" "$c_reset"
+  reload_shell
+}
+
+# Replace the installer with a fresh login zsh, so this terminal picks up the new
+# shell, prompt and PATH without being reopened. Other open shells (other tabs,
+# herdr panes) get a "type reload" notice from zshrc on their next prompt.
+# ORBIT_NO_RELOAD=1 skips it (the Windows launcher sets it).
+reload_shell() {
+  local zsh_bin
+  if [[ "${ORBIT_NO_RELOAD:-0}" == 1 || ! -t 0 || ! -t 1 ]] || ! zsh_bin="$(command -v zsh)"; then
+    printf '  Open a new terminal (or type %sreload%s in open ones) to load the changes.\n' "$c_green" "$c_reset"
+    return 0
+  fi
+  printf '\n%sReloading your shell with the new setup…%s\n' "$c_yellow" "$c_reset"
+  printf '  %sOther open tabs and herdr panes: type%s reload %sthere. New fonts may need Windows Terminal restarted.%s\n' \
+    "$c_gray" "$c_reset" "$c_gray" "$c_reset"
+  exec "$zsh_bin" -l
 }
 
 [[ -n "${INSTALL_SH_NO_MAIN:-}" ]] || main "$@"
