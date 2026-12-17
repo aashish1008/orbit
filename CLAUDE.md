@@ -172,6 +172,10 @@ couldn't.
 
 - `main` is always releasable. Don't commit to it directly.
 - `feat/<short-name>`, `fix/<short-name>`, `docs/<short-name>`, `chore/<short-name>` for work.
+- `<short-name>` is **always exactly three words**, lowercase, joined with
+  hyphens: `fix/windows-drive-branch`, `feat/kubernetes-context-segment`,
+  `docs/readme-troubleshooting-winget`. Not `fix/prompt` or
+  `fix/git-branch-on-windows-drive`.
 - `release/<x.y.z>` to prepare a release (version bump, changelog). Merge it to `main` with a pull request.
 
 ## Commit messages: Conventional Commits
@@ -190,6 +194,9 @@ couldn't.
 - **summary:** imperative mood ("add", not "added"), lowercase, no full stop,
   at most about 72 characters.
 - **One logical change per commit.** Don't mix a feature with an unrelated fix.
+- **No `Co-Authored-By` trailers** (or any other AI attribution line) in
+  commit messages or PR descriptions. The message ends with the summary
+  or body.
 - **Breaking changes** (renamed options, changed accounts-file format, changed
   default paths): add `!` after the type and a `BREAKING CHANGE:` line in the body.
 
