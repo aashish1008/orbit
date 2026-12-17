@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.1 (17/12/2026)
+
+- Progress bars for big downloads (font, Miniconda, oh-my-posh) and a live spinner with elapsed time for slow silent steps (apt, Windows font install, winget, VS Code extensions, Miniconda install)
+- Installer prompts are always visible (the "Press Enter once the key is added" prompt could stay hidden)
+- Running from the Windows drive (/mnt/c/...) now copies orbit to ~/orbit automatically; Windows line endings are fixed automatically
+- Items install in dependency order
+- README rewritten as a general guide (contents, install options, installer walkthrough, git accounts, customising, troubleshooting, updating, uninstalling)
+- Clear error when installing via curl without setting the repo (placeholder `YOUR_GITHUB_USERNAME`)
+- Prompt: previous prompts keep the full design (no more collapsing to a plain `HH:MM ❯`), and the path shows just the current folder name (e.g. `Pluto` instead of a long `/mnt/c/...` path)
+- VS Code is now a highlighted prerequisite (install it on Windows first, with "Add to PATH", per Microsoft's WSL + VS Code guide); orbit checks for it at start and can open the download page
+- VS Code: winget uses only the main source (avoids Microsoft Store source errors), refreshes sources and retries on failure, and prints exact fix steps if it still fails
+
 ## 1.0.0 (17/12/2026)
 
 First release.

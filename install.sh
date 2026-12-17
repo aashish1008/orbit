@@ -11,7 +11,7 @@
 #   Windows Terminal + VS Code terminal set to the Nerd Font (Gruvbox colours)
 #
 # Usage (fresh machine):
-#   curl -fsSL https://raw.githubusercontent.com/aashish1008/orbit/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/YOUR_GITHUB_USERNAME/orbit/main/install.sh | bash
 # or, from a clone:
 #   ./install.sh
 #
@@ -31,7 +31,7 @@
 # ------------------------------------------------------------------------------
 set -uo pipefail
 
-ORBIT_REPO="${ORBIT_REPO:-https://github.com/aashish1008/orbit.git}"
+ORBIT_REPO="${ORBIT_REPO:-https://github.com/YOUR_GITHUB_USERNAME/orbit.git}"
 ORBIT_DIR="${ORBIT_DIR:-$HOME/orbit}"
 NERD_FONT="${NERD_FONT:-JetBrainsMono}"            # Nerd Fonts release asset name
 NERD_FONT_FACE="${NERD_FONT_FACE:-JetBrainsMono Nerd Font}"
@@ -99,6 +99,13 @@ resolve_repo_dir() {
   if [[ -d "$ORBIT_DIR/.git" ]]; then
     git -C "$ORBIT_DIR" pull --ff-only || true
   else
+    if [[ "$ORBIT_REPO" == *YOUR_GITHUB_USERNAME* ]]; then
+      log_err "ORBIT_REPO still has the placeholder YOUR_GITHUB_USERNAME."
+      log_info "Run it with the repo you want to install from, for example:"
+      log_info "  curl -fsSL https://raw.githubusercontent.com/<user>/orbit/main/install.sh | ORBIT_REPO=https://github.com/<user>/orbit.git bash"
+      log_info "or replace YOUR_GITHUB_USERNAME in install.sh in your fork."
+      exit 1
+    fi
     git clone --depth 1 "$ORBIT_REPO" "$ORBIT_DIR" || { log_err "Could not clone $ORBIT_REPO"; exit 1; }
   fi
   exec bash "$ORBIT_DIR/install.sh" "$@" </dev/tty
@@ -127,6 +134,48 @@ detect_env() {
 # Run a PowerShell snippet on the Windows side and return stdout without CRs.
 win_ps() { powershell.exe -NoProfile -NonInteractive -Command "$1" 2>/dev/null | tr -d '\r'; }
 
+# Download with a visible progress bar (falls back to quiet mode when not on a terminal).
+#   download <url> <dest> <label> [hint shown while downloading]
+download() {
+  local url="$1" dest="$2" label="$3" hint="${4:-}"
+  log_info "downloading $label${hint:+ ($hint)}…"
+  local -a opts=(-fL --retry 3 --retry-delay 2 --connect-timeout 20 -o "$dest")
+  if [[ -t 2 ]]; then opts+=(--progress-bar); else opts+=(-sS); fi
+  if ! curl "${opts[@]}" "$url"; then
+    log_err "download failed: $url"
+    log_info "check your internet/proxy, then re-run ./install.sh and pick this item again"
+    return 1
+  fi
+  [[ -t 2 ]] && printf '\e[1A\e[K'   # tidy away the finished progress bar
+  log_ok "downloaded $label ($(du -h "$dest" | cut -f1))"
+}
+
+# Run a silent command with a live spinner and elapsed time; show its output only on failure.
+#   spin "<message>" <command> [args…]
+spin() {
+  local msg="$1"; shift
+  local logf; logf="$(mktemp)"
+  if [[ ! -t 1 ]]; then
+    log_info "$msg…"
+    "$@" >"$logf" 2>&1; local rc=$?
+  else
+    "$@" >"$logf" 2>&1 &
+    local pid=$! i=0 start=$SECONDS frames='|/-\'
+    while kill -0 "$pid" 2>/dev/null; do
+      printf '\r    %s%s%s %s… %ss ' "$c_yellow" "${frames:$((i % 4)):1}" "$c_reset" "$msg" "$((SECONDS - start))"
+      i=$((i + 1)); sleep 0.2
+    done
+    wait "$pid"; local rc=$?
+    printf '\r\e[K'
+  fi
+  if ((rc != 0)); then
+    log_err "$msg failed (exit $rc). Last lines:"
+    tail -n 8 "$logf" | tr -d '\r' | sed 's/^/      /'
+  fi
+  rm -f "$logf"
+  return "$rc"
+}
+
 # Symlink a repo file into place, backing up anything already there.
 link_file() {
   local src="$1" dst="$2"
@@ -148,7 +197,9 @@ install_base_packages() {
   for p in "${pkgs[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
   if ((${#missing[@]} == 0)); then log_ok "all base packages present"; return 0; fi
   log_info "installing: ${missing[*]}"
-  sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${missing[@]}"
+  sudo -v || return 1
+  spin "updating package lists" sudo apt-get update -qq || return 1
+  spin "installing ${#missing[@]} packages with apt" sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${missing[@]}"
 }
 
 # ---------- 2. zsh + plugins + shell config ----------------------------------------
@@ -211,10 +262,10 @@ ask() {
   local __var="$1" __prompt="$2" __def="${3:-}" __check="${4:-}" __ans
   while true; do
     if [[ -n "$__def" ]]; then
-      read -r -u 3 -p "    $__prompt [$__def]: " __ans || return 1
+      printf '    %s [%s]: ' "$__prompt" "$__def"; read -r -u 3 __ans || return 1
       __ans="${__ans:-$__def}"
     else
-      read -r -u 3 -p "    $__prompt: " __ans || return 1
+      printf '    %s: ' "$__prompt"; read -r -u 3 __ans || return 1
     fi
     __ans="${__ans#"${__ans%%[![:space:]]*}"}"; __ans="${__ans%"${__ans##*[![:space:]]}"}"
     if [[ -z "$__ans" ]]; then log_err "this is required"; continue; fi
@@ -223,8 +274,8 @@ ask() {
     return 0
   done
 }
-ask_yes_no() { local a; read -r -u 3 -p "    $1 [y/N]: " a || return 1; [[ "$a" =~ ^[Yy] ]]; }
-pause_enter() { local a; read -r -u 3 -p "    $1" a || true; }
+ask_yes_no() { local a; printf '    %s [y/N]: ' "$1"; read -r -u 3 a || return 1; [[ "$a" =~ ^[Yy] ]]; }
+pause_enter() { local a; printf '\n    %s>> %s%s' "$c_yellow" "$1" "$c_reset"; read -r -u 3 a || true; }
 
 valid_count()    { [[ "$1" =~ ^[1-9]$ ]] || { log_err "enter a number from 1 to 9"; return 1; }; }
 valid_label()    { [[ "$1" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { log_err "use lowercase letters, digits, - or _ (e.g. personal, work)"; return 1; }; }
@@ -392,7 +443,7 @@ setup_git_accounts() {
   log_ok "git identities configured"
 
   # ---- add each public key to its provider and test it ----
-  exec 3<"$tty_in" 2>/dev/null || true
+  { exec 3<"$tty_in"; } 2>/dev/null || true
   for row in "${rows[@]}"; do
     IFS='|' read -r label name email host alias folder key settings <<<"$row"
     printf '\n    %s[%s]%s add this public key to %s (%s):\n\n' "$c_yellow" "$label" "$c_reset" "$host" "$email"
@@ -442,7 +493,7 @@ install_oh_my_posh() {
   if have oh-my-posh; then
     log_info "found $(oh-my-posh version); updating to latest"
   fi
-  curl -fsSL -o "$LOCAL_BIN/oh-my-posh.tmp" "$url" \
+  download "$url" "$LOCAL_BIN/oh-my-posh.tmp" "oh-my-posh" \
     && chmod +x "$LOCAL_BIN/oh-my-posh.tmp" \
     && mv "$LOCAL_BIN/oh-my-posh.tmp" "$LOCAL_BIN/oh-my-posh" \
     || return 1
@@ -454,7 +505,8 @@ install_oh_my_posh() {
 install_nerd_font() {
   local tmp; tmp="$(mktemp -d)"
   local zip="$tmp/$NERD_FONT.zip"
-  curl -fsSL -o "$zip" "https://github.com/ryanoasis/nerd-fonts/releases/latest/download/$NERD_FONT.zip" || return 1
+  download "https://github.com/ryanoasis/nerd-fonts/releases/latest/download/$NERD_FONT.zip" "$zip" \
+    "$NERD_FONT_FACE" "about 130 MB, can take a few minutes" || return 1
   mkdir -p "$tmp/fonts"
   # Only the four main styles of the regular (non-Mono, non-Propo) family.
   unzip -q -o "$zip" "${NERD_FONT}NerdFont-Regular.ttf" "${NERD_FONT}NerdFont-Bold.ttf" \
@@ -463,7 +515,7 @@ install_nerd_font() {
   # Linux side (for GUI apps under WSLg)
   local linux_dir="$HOME/.local/share/fonts/NerdFonts"
   mkdir -p "$linux_dir" && cp "$tmp"/fonts/*.ttf "$linux_dir/"
-  fc-cache -f "$linux_dir" >/dev/null 2>&1 && log_ok "installed $NERD_FONT_FACE for Linux"
+  spin "updating the Linux font cache" fc-cache -f "$linux_dir" && log_ok "installed $NERD_FONT_FACE for Linux"
 
   # Windows side (this is what Windows Terminal and VS Code actually use)
   if [[ "$WIN_OK" == 1 ]]; then
@@ -471,9 +523,11 @@ install_nerd_font() {
     rm -rf "$win_stage"; mkdir -p "$win_stage"
     cp "$tmp"/fonts/*.ttf "$win_stage/"
     cp "$ORBIT_DIR/windows/install_nerd_font.ps1" "$win_stage/"
-    powershell.exe -NoProfile -ExecutionPolicy Bypass \
-      -File "$(wslpath -w "$win_stage/install_nerd_font.ps1")" \
-      -SourceDir "$(wslpath -w "$win_stage")" | tr -d '\r' | sed 's/^/    /' || return 1
+    local ps_out; ps_out="$(mktemp)"
+    spin "installing the font on Windows" bash -c 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$1" -SourceDir "$2" >"$3"' _ \
+      "$(wslpath -w "$win_stage/install_nerd_font.ps1")" "$(wslpath -w "$win_stage")" "$ps_out" || return 1
+    log_ok "$(tr -d '\r' <"$ps_out" | tail -1)"
+    rm -f "$ps_out"
     rm -rf "$win_stage"
   else
     log_warn "not on WSL (or SKIP_WINDOWS=1): Windows font install skipped"
@@ -488,12 +542,14 @@ install_miniconda() {
     log_ok "Miniconda already installed ($("$prefix/bin/conda" --version))"
   else
     local inst; inst="$(mktemp --suffix=.sh)"
-    curl -fsSL -o "$inst" "https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-${ARCH_CONDA}.sh" || return 1
-    bash "$inst" -b -u -p "$prefix" >/dev/null || return 1
+    download "https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-${ARCH_CONDA}.sh" "$inst" \
+      "the Miniconda installer" "about 150 MB" || return 1
+    spin "installing Miniconda into ~/miniconda3 (1-2 min)" bash "$inst" -b -u -p "$prefix" || return 1
     rm -f "$inst"
     log_ok "installed $("$prefix/bin/conda" --version)"
   fi
   # Accept the default-channel Terms of Service non-interactively (newer conda asks).
+  log_info "accepting the conda channel terms and setting defaults…"
   "$prefix/bin/conda" tos accept --override-channels --channel https://repo.anaconda.com/pkgs/main >/dev/null 2>&1 || true
   "$prefix/bin/conda" tos accept --override-channels --channel https://repo.anaconda.com/pkgs/r >/dev/null 2>&1 || true
   # Don't auto-activate base, and let oh-my-posh show the env instead of "(env)".
@@ -517,7 +573,8 @@ install_zoxide() {
 # ---------- 8. herdr -----------------------------------------------------------
 install_herdr() {
   if have herdr; then log_ok "herdr already installed"; return 0; fi
-  curl -fsSL https://herdr.dev/install.sh | sh || return 1
+  log_info "running the official herdr installer…"
+  curl -fsSL --connect-timeout 20 https://herdr.dev/install.sh | sh || return 1
   hash -r
   have herdr && log_ok "installed herdr" || log_warn "herdr installed; open a new shell if it's not on PATH yet"
 }
@@ -525,29 +582,90 @@ install_herdr() {
 # ---------- 9. Claude Code -----------------------------------------------------
 install_claude_code() {
   if have claude; then log_ok "Claude Code already installed ($(claude --version 2>/dev/null | head -1)); it auto-updates"; return 0; fi
-  curl -fsSL https://claude.ai/install.sh | bash || return 1
+  log_info "running the official Claude Code installer (downloads ~100 MB)…"
+  curl -fsSL --connect-timeout 20 https://claude.ai/install.sh | bash || return 1
   log_ok "installed Claude Code (run 'claude' to sign in)"
 }
 
 # ---------- 10. VS Code (Windows) ----------------------------------------------
+# Print the path of the Windows VS Code CLI (usable from WSL), or nothing if not installed.
+find_vscode() {
+  local c
+  for c in "${WIN_LOCALAPPDATA:-/nonexistent}/Programs/Microsoft VS Code/bin/code" \
+           "/mnt/c/Program Files/Microsoft VS Code/bin/code"; do
+    [[ -x "$c" ]] && { printf '%s' "$c"; return 0; }
+  done
+  return 1
+}
+
+# VS Code must be installed on Windows (not inside WSL). Microsoft's guide:
+# https://learn.microsoft.com/windows/wsl/tutorials/wsl-vscode
+check_vscode_first() {
+  [[ "$WIN_OK" == 1 ]] || return 0
+  find_vscode >/dev/null && { log_ok "VS Code found on Windows"; return 0; }
+  printf '\n%s' "$c_yellow"
+  cat <<'BOX'
+  ┌─ Before you start: install VS Code on Windows ─────────────────────┐
+  │  VS Code isn't installed on Windows yet. Install it on Windows      │
+  │  (not inside WSL), as Microsoft's WSL guide recommends:             │
+  │                                                                     │
+  │   1. Download the Windows installer:                                │
+  │        https://code.visualstudio.com/download                       │
+  │   2. During setup, at "Select Additional Tasks", tick  Add to PATH  │
+  │   3. Finish the install, then run  ./install.sh  again              │
+  │                                                                     │
+  │  Or continue now and orbit will try to install it with winget.      │
+  └─────────────────────────────────────────────────────────────────────┘
+BOX
+  printf '%s' "$c_reset"
+  if ! { exec 4<"${TTY_IN:-/dev/tty}"; } 2>/dev/null; then
+    log_warn "continuing; orbit will try winget for VS Code"; return 0
+  fi
+  local ans
+  while true; do
+    printf '%s' "  [i] install VS Code first (opens the download page and exits)   [c] continue anyway: "
+    read -r -u 4 ans || break
+    case "$ans" in
+      [Ii]*)
+        have explorer.exe && explorer.exe "https://code.visualstudio.com/download" >/dev/null 2>&1 || true
+        printf '\n  Opened the download page. After installing VS Code (with "Add to PATH"), run:\n'
+        printf '    %scd ~/orbit && ./install.sh%s\n\n' "$c_green" "$c_reset"
+        exec 4<&-; exit 0 ;;
+      [Cc]*) break ;;
+      *) log_err "type i or c" ;;
+    esac
+  done
+  exec 4<&-
+}
+
 install_vscode() {
   if [[ "$WIN_OK" != 1 ]]; then log_warn "not on WSL (or SKIP_WINDOWS=1): skipping VS Code"; return 0; fi
-  local code_bin="$WIN_LOCALAPPDATA/Programs/Microsoft VS Code/bin/code"
-  [[ -x "$code_bin" ]] || code_bin="/mnt/c/Program Files/Microsoft VS Code/bin/code"
-  if [[ ! -x "$code_bin" ]]; then
-    log_info "installing VS Code with winget (user scope)…"
-    win_ps 'winget install -e --id Microsoft.VisualStudioCode --scope user --silent --accept-source-agreements --accept-package-agreements' \
-      | sed 's/^/    /'
-    code_bin="$WIN_LOCALAPPDATA/Programs/Microsoft VS Code/bin/code"
-    [[ -x "$code_bin" ]] || { log_err "VS Code install did not complete (is winget available?)"; return 1; }
+  local code_bin; code_bin="$(find_vscode || true)"
+  if [[ -z "$code_bin" ]]; then
+    local wg='winget install -e --id Microsoft.VisualStudioCode --source winget --scope user --silent --accept-source-agreements --accept-package-agreements'
+    if ! spin "installing VS Code with winget (1-3 min)" powershell.exe -NoProfile -NonInteractive -Command "$wg"; then
+      # Most failures are a broken/out-of-date winget source list; refresh it and try once more.
+      spin "refreshing winget sources" powershell.exe -NoProfile -NonInteractive -Command 'winget source update' || true
+      spin "retrying VS Code install" powershell.exe -NoProfile -NonInteractive -Command "$wg" || true
+    fi
+    code_bin="$(find_vscode || true)"
+    if [[ -z "$code_bin" ]]; then
+      log_err "VS Code could not be installed with winget"
+      log_info "fix winget: open PowerShell as Administrator and run:"
+      log_info "    winget source reset --force; winget source update"
+      log_info "or install it from https://code.visualstudio.com/download (tick \"Add to PATH\" during setup)"
+      log_info "then re-run ./install.sh and pick 6 7"
+      return 1
+    fi
     log_ok "installed VS Code"
   else
     log_ok "VS Code already installed"
   fi
   local ext
   for ext in ms-vscode-remote.remote-wsl ms-python.python ms-toolsai.jupyter; do
-    "$code_bin" --install-extension "$ext" --force >/dev/null 2>&1 && log_ok "extension $ext" || log_warn "could not install $ext"
+    spin "adding VS Code extension $ext" "$code_bin" --install-extension "$ext" --force && log_ok "extension $ext" || log_warn "could not install $ext"
   done
+  log_info "open a WSL folder in VS Code with:  code .   (the first run installs the VS Code Server in WSL)"
 }
 
 # ---------- 11. Windows Terminal + VS Code font/colours ------------------------
@@ -686,14 +804,14 @@ choose_components() {
 
   local ans
   while true; do
-    read -r -u 4 -p "  Do you want to install everything in this list? [y/n/q to quit]: " ans || { select_all; break; }
+    printf '%s' "  Do you want to install everything in this list? [y/n/q to quit]: "; read -r -u 4 ans || { select_all; break; }
     case "$ans" in
       [Yy]|[Yy][Ee][Ss]) select_all; break ;;
       [Qq]|[Qq][Uu][Ii][Tt]) printf '  Nothing installed. Bye!\n'; exit 0 ;;
       [Nn]|[Nn][Oo])
         while true; do
           printf '\n  Type the numbers you want, separated by spaces or commas (ranges like 2-5 work).\n'
-          read -r -u 4 -p "  Install: " ans || return 1
+          printf '%s' "  Install: "; read -r -u 4 ans || return 1
           parse_selection "$ans" || continue
           printf '\n  You picked:\n'
           local k
@@ -705,7 +823,7 @@ choose_components() {
             && log_warn "oh-my-posh needs a Nerd Font for its icons; add $nf unless you already have one"
           [[ -n "${SELECTED[windows_apps]:-}" && -z "${SELECTED[nerd_font]:-}" ]] \
             && log_warn "'Terminal look' points the terminal at the Nerd Font; add $nf unless it's already installed"
-          read -r -u 4 -p "  Install these? [Y/n]: " ans || break
+          printf '%s' "  Install these? [Y/n]: "; read -r -u 4 ans || break
           [[ "$ans" =~ ^[Nn] ]] && continue
           break
         done
@@ -721,6 +839,7 @@ main() {
   resolve_repo_dir "$@"
   detect_env
   show_intro
+  check_vscode_first
   choose_components
   printf '\n%s\n' "${c_yellow}Setting up from $ORBIT_DIR (WSL: $IS_WSL, Windows steps: $WIN_OK)${c_reset}"
   sudo -v || { log_err "sudo is required"; exit 1; }
