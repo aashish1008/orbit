@@ -8,7 +8,7 @@
 - New item **Claude skills** (12): installs the superpowers and Matt Pocock skill packs as Claude Code plugins. The installer shows every skill grouped by category, then asks which packs you want. `SKILL_PACKS` installs them without asking
 - Running `./install.sh` from the Windows drive a second time no longer fails with "Permission denied" while copying to `~/orbit` (read-only git files from the earlier copy are now replaced). The same fix applies to the `Install-Orbit.cmd` launcher
 - The installer reloads your shell when it finishes, so the new setup works without reopening the terminal (`ORBIT_NO_RELOAD=1` turns this off)
-- New `orbit --reload` restarts the shell with the latest orbit config (`orbit` alone still goes to `~/orbit`; the old `reload` alias still works)
+- New `orbit --reload` restarts the shell with the latest orbit config (`orbit` alone still goes to `~/orbit`; the old `reload` alias still works). Shells still running 1.0.x need one `exec zsh` first; `source ~/.zshrc` in such a shell now also works
 - Shells that were already open (other tabs, herdr panes) show a one-time notice to type `orbit --reload` when orbit's shell config changes
 
 ## 1.0.2 (17/12/2026)
