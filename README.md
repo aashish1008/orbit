@@ -97,7 +97,7 @@ It clones orbit into `~/orbit` and starts the installer.
 ### B. With git
 
 ```bash
-git clone https://github.com/YOUR_GITHUB_USERNAME/orbit.git ~/orbit
+git clone https://github.com/aashish1008/orbit.git ~/orbit
 cd ~/orbit
 ./install.sh
 ```
