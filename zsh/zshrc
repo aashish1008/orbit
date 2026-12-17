@@ -108,7 +108,6 @@ alias glog='git log --oneline --graph --decorate -20'
 alias ca='conda activate'
 alias cda='conda deactivate'
 alias cl='claude'
-alias reload='orbit --reload'          # older name, kept so it still works
 
 # ---------- orbit command ---------------------------------------------------------
 #   orbit            go to ~/orbit
