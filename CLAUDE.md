@@ -16,7 +16,8 @@ whoever edits the repo.
 
 ```
 install.sh                         the installer (all logic lives here)
-zsh/zshrc                          linked to ~/.zshrc; aliases, gclone/gwho/gaccounts, ssh-agent
+zsh/zshrc                          linked to ~/.zshrc; aliases, gclone/gwho/gaccounts, ssh-agent,
+                                   the `orbit` command (`orbit`, `orbit --reload`, `orbit --help`)
 posh/orbit.omp.json                oh-my-posh theme, linked to ~/.config/posh/orbit.omp.json
 windows/install_nerd_font.ps1      per-user font install on Windows (no admin)
 windows/configure_windows_apps.py  edits Windows Terminal + VS Code settings.json (JSONC-safe)
