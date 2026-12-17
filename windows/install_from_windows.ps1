@@ -25,7 +25,7 @@ if (-not $wslSrc) { Fail "Could not translate $orbitRoot to a WSL path" }
 $copy = @"
 set -e
 mkdir -p ~/orbit
-cp -rT '$wslSrc' ~/orbit
+cp -rTf '$wslSrc' ~/orbit
 find ~/orbit -type f \( -name '*.sh' -o -name 'zshrc' -o -name '*.py' -o -name '*.json' \) -exec sed -i 's/\r$//' {} +
 chmod +x ~/orbit/install.sh
 echo "    copied to ~/orbit"
