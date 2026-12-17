@@ -34,4 +34,4 @@ wsl.exe bash -c ($copy -replace "`r", '')
 if ($LASTEXITCODE -ne 0) { Fail 'Copy into WSL failed' }
 
 Write-Step 'Starting the installer inside WSL'
-wsl.exe bash -lc 'cd ~/orbit && ./install.sh'
+wsl.exe bash -lc 'cd ~/orbit && ORBIT_NO_RELOAD=1 ./install.sh'

@@ -109,6 +109,19 @@ alias ca='conda activate'
 alias cda='conda deactivate'
 alias cl='claude'
 alias reload='exec zsh'
+
+# ---------- "config changed" notice -----------------------------------------------
+# Long-lived shells (other tabs, herdr panes) don't see a new ~/.zshrc until they
+# restart. When orbit's zshrc changes (install, git pull), say so once per shell.
+zmodload -F zsh/stat b:zstat 2>/dev/null
+_orbit_rc_mtime="$(zstat +mtime "$HOME/.zshrc" 2>/dev/null)"
+_orbit_config_changed() {
+  local now; now="$(zstat +mtime "$HOME/.zshrc" 2>/dev/null)" || return
+  [[ -n "$_orbit_rc_mtime" && "$now" != "$_orbit_rc_mtime" ]] || return
+  _orbit_rc_mtime="$now"
+  print -P "%F{#fabd2f}orbit: your shell config changed. Type %F{#b8bb26}reload%F{#fabd2f} to load it.%f"
+}
+precmd_functions+=(_orbit_config_changed)
 alias orbit='cd ~/orbit'
 alias explorer='explorer.exe'           # open Windows Explorer: explorer .
 

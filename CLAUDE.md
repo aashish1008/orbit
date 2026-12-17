@@ -33,7 +33,8 @@ CHANGELOG.md, VERSION, LICENSE     release info (MIT)
 
 The flow in `main()` is: `resolve_repo_dir` → `detect_env` → `show_intro` →
 `check_vscode_first` → `choose_components` → `run_step "Base packages"` → one
-`run_step` per selected component → summary.
+`run_step` per selected component → summary → `reload_shell` (`exec zsh -l` when
+there's a terminal, unless `ORBIT_NO_RELOAD=1`; nothing may run after it).
 
 ## Components
 
