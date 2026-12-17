@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Prompt: the git branch now shows in repos on the Windows drive (`/mnt/c/...`) even when Windows Git (`git.exe`) isn't on the WSL PATH (falls back to Linux git)
+- Prompt: shows which git account the repo uses, as `Your Name (label)` (e.g. `personal` or `work`), matched from `~/.config/git/accounts`
 
 ## 1.0.1 (17/12/2026)
 
