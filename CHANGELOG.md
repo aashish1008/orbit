@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Prompt: the git branch now shows in repos on the Windows drive (`/mnt/c/...`) even when Windows Git (`git.exe`) isn't on the WSL PATH (falls back to Linux git)
+
 ## 1.0.1 (17/12/2026)
 
 - Progress bars for big downloads (font, Miniconda, oh-my-posh) and a live spinner with elapsed time for slow silent steps (apt, Windows font install, winget, VS Code extensions, Miniconda install)

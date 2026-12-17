@@ -73,6 +73,7 @@
           "template": " <p:gray>·</> {{ .HEAD }}{{ if .BranchStatus }} {{ .BranchStatus }}{{ end }}{{ if .Staging.Changed }} <p:green> {{ .Staging.String }}</>{{ end }}{{ if .Working.Changed }} <p:orange> {{ .Working.String }}</>{{ end }}{{ if gt .StashCount 0 }} <p:aqua> {{ .StashCount }}</>{{ end }}",
           "options": {
             "fetch_status": true,
+            "native_fallback": true,
             "fetch_stash_count": true,
             "fetch_upstream_icon": false,
             "branch_icon": " ",
