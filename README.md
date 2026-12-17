@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img alt="version" src="https://img.shields.io/badge/version-1.0.1-fe8019"></a>
+  <a href="CHANGELOG.md"><img alt="version" src="https://img.shields.io/badge/version-1.1.0-fe8019"></a>
   <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-MIT-b8bb26"></a>
   <img alt="platform" src="https://img.shields.io/badge/platform-WSL%202%20%7C%20Ubuntu-83a598">
 </p>
@@ -109,7 +109,7 @@ cd ~/orbit
 1. In Windows, right-click the zip, choose **Extract All**.
 2. In Ubuntu:
    ```bash
-   cd /mnt/c/Users/<windows-user>/Downloads/orbit-v1.0.1/orbit
+   cd /mnt/c/Users/<windows-user>/Downloads/orbit-v1.1.0/orbit
    ./install.sh
    ```
 
