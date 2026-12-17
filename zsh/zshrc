@@ -114,6 +114,9 @@ alias reload='orbit --reload'          # older name, kept so it still works
 #   orbit            go to ~/orbit
 #   orbit --reload   restart this shell with the latest orbit config
 #   orbit --help     show this help
+# Shells from orbit 1.0.x had `alias orbit='cd ~/orbit'`; drop it, or re-sourcing
+# this file fails to parse and `orbit --reload` turns into `cd ~/orbit --reload`.
+unalias orbit 2>/dev/null
 orbit() {
   case "${1:-}" in
     "")           cd "$HOME/orbit" ;;
