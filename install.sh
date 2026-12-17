@@ -1,0 +1,744 @@
+#!/usr/bin/env bash
+# ------------------------------------------------------------------------------
+# orbit: one-command WSL dev setup
+#
+# Installs and configures:
+#   zsh (default shell) + autosuggestions + syntax highlighting
+#   git + any number of git accounts over SSH (asked interactively)
+#   oh-my-posh (custom Gruvbox theme), JetBrainsMono Nerd Font
+#   Miniconda, zoxide, herdr, Claude Code
+#   VS Code on Windows, with the WSL + Python extensions
+#   Windows Terminal + VS Code terminal set to the Nerd Font (Gruvbox colours)
+#
+# Usage (fresh machine):
+#   curl -fsSL https://raw.githubusercontent.com/aashish1008/orbit/main/install.sh | bash
+# or, from a clone:
+#   ./install.sh
+#
+# You'll see what it installs and choose: everything, or just the numbers you pick.
+#
+# Optional env flags:
+#   YES=1                             install everything without asking
+#   COMPONENTS="zsh,git,miniconda"    install only these, without asking
+#                                     (zsh git git_accounts oh_my_posh nerd_font miniconda
+#                                      zoxide herdr claude_code vscode windows_apps)
+#   SKIP_WINDOWS=1                    skip all Windows-side steps (fonts, VS Code, terminal)
+#   SKIP_TERMINAL_THEME=1             set the font in Windows Terminal but leave its colours alone
+#   ORBIT_REPO=<git url>           repo to clone when run via curl
+#   ORBIT_DIR=<path>               where the repo lives (default ~/orbit)
+#
+# Safe to re-run: every step checks what is already installed.
+# ------------------------------------------------------------------------------
+set -uo pipefail
+
+ORBIT_REPO="${ORBIT_REPO:-https://github.com/aashish1008/orbit.git}"
+ORBIT_DIR="${ORBIT_DIR:-$HOME/orbit}"
+NERD_FONT="${NERD_FONT:-JetBrainsMono}"            # Nerd Fonts release asset name
+NERD_FONT_FACE="${NERD_FONT_FACE:-JetBrainsMono Nerd Font}"
+LOCAL_BIN="$HOME/.local/bin"
+
+# ---------- logging ------------------------------------------------------------
+c_reset=$'\e[0m'; c_green=$'\e[38;2;184;187;38m'; c_yellow=$'\e[38;2;250;189;47m'
+c_red=$'\e[38;2;251;73;52m'; c_blue=$'\e[38;2;131;165;152m'; c_gray=$'\e[38;2;146;131;116m'
+log_step() { printf '\n%s==>%s %s\n' "$c_blue" "$c_reset" "$*"; }
+log_info() { printf '    %s%s%s\n' "$c_gray" "$*" "$c_reset"; }
+log_ok()   { printf '    %s✓%s %s\n' "$c_green" "$c_reset" "$*"; }
+log_warn() { printf '    %s!%s %s\n' "$c_yellow" "$c_reset" "$*"; }
+log_err()  { printf '    %s✗%s %s\n' "$c_red" "$c_reset" "$*"; }
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+declare -a STEP_RESULTS=()
+run_step() {
+  local name="$1"; shift
+  log_step "$name"
+  if "$@"; then
+    STEP_RESULTS+=("${c_green}✓${c_reset} $name")
+  else
+    log_err "$name failed (continuing with the rest)"
+    STEP_RESULTS+=("${c_red}✗${c_reset} $name")
+  fi
+}
+
+# ---------- bootstrap: make sure we are running from the repo ------------------
+# Strip Windows line endings (CRLF) from orbit's own Linux files, in case they were
+# edited or copied through Windows. Harmless when there are none.
+fix_line_endings() {
+  local root="$1" f
+  for f in "$root"/zsh/zshrc "$root"/posh/*.json "$root"/windows/*.py "$root"/VERSION; do
+    [[ -f "$f" ]] && grep -q $'\r' "$f" && sed -i 's/\r$//' "$f"
+  done
+  return 0
+}
+
+resolve_repo_dir() {
+  local src="${BASH_SOURCE[0]:-}"
+  if [[ -n "$src" && -f "$src" ]]; then
+    local dir; dir="$(cd "$(dirname "$src")" && pwd)"
+    if [[ -f "$dir/posh/orbit.omp.json" ]]; then
+      # Started from the Windows drive (e.g. Downloads)? Copy into the Linux home and
+      # re-run from there, so ~/.zshrc and the theme don't link back into /mnt/c.
+      if [[ "$dir" == /mnt/* && -z "${ORBIT_NO_RELOCATE:-}" ]]; then
+        local home_dir="$HOME/orbit"
+        printf '%s\n' "${c_yellow}orbit is on the Windows drive; copying it to $home_dir…${c_reset}"
+        mkdir -p "$home_dir"
+        cp -RT "$dir" "$home_dir" || { log_err "copy to $home_dir failed"; exit 1; }
+        fix_line_endings "$home_dir"
+        chmod +x "$home_dir/install.sh"
+        exec bash "$home_dir/install.sh" "$@"
+      fi
+      ORBIT_DIR="$dir"
+      fix_line_endings "$ORBIT_DIR"
+      return 0
+    fi
+  fi
+  # Running via curl | bash: clone (or update) the repo, then re-run from it.
+  if ! have git; then
+    sudo apt-get update -qq && sudo apt-get install -y -qq git
+  fi
+  if [[ -d "$ORBIT_DIR/.git" ]]; then
+    git -C "$ORBIT_DIR" pull --ff-only || true
+  else
+    git clone --depth 1 "$ORBIT_REPO" "$ORBIT_DIR" || { log_err "Could not clone $ORBIT_REPO"; exit 1; }
+  fi
+  exec bash "$ORBIT_DIR/install.sh" "$@" </dev/tty
+}
+
+# ---------- environment detection ------------------------------------------------
+detect_env() {
+  IS_WSL=0
+  grep -qi microsoft /proc/version 2>/dev/null && IS_WSL=1
+  case "$(uname -m)" in
+    x86_64)  ARCH_POSH=amd64; ARCH_CONDA=x86_64 ;;
+    aarch64) ARCH_POSH=arm64; ARCH_CONDA=aarch64 ;;
+    *) log_err "Unsupported CPU: $(uname -m)"; exit 1 ;;
+  esac
+  WIN_OK=0
+  if [[ "$IS_WSL" == 1 && "${SKIP_WINDOWS:-0}" != 1 ]] && have powershell.exe && have wslpath; then
+    WIN_OK=1
+    WIN_LOCALAPPDATA="$(wslpath "$(win_ps '$env:LOCALAPPDATA')")"
+    WIN_APPDATA="$(wslpath "$(win_ps '$env:APPDATA')")"
+    WIN_TEMP="$(wslpath "$(win_ps '$env:TEMP')")"
+  fi
+  mkdir -p "$LOCAL_BIN" "$HOME/.config"
+  export PATH="$LOCAL_BIN:$PATH"
+}
+
+# Run a PowerShell snippet on the Windows side and return stdout without CRs.
+win_ps() { powershell.exe -NoProfile -NonInteractive -Command "$1" 2>/dev/null | tr -d '\r'; }
+
+# Symlink a repo file into place, backing up anything already there.
+link_file() {
+  local src="$1" dst="$2"
+  mkdir -p "$(dirname "$dst")"
+  if [[ -L "$dst" && "$(readlink -f "$dst")" == "$(readlink -f "$src")" ]]; then
+    log_info "already linked: $dst"; return 0
+  fi
+  if [[ -e "$dst" || -L "$dst" ]]; then
+    local bak; bak="$dst.bak.$(date +%Y%m%d%H%M%S)"
+    mv "$dst" "$bak"; log_warn "backed up existing $dst -> $bak"
+  fi
+  ln -s "$src" "$dst"; log_ok "linked $dst"
+}
+
+# ---------- 1. base packages ---------------------------------------------------
+install_base_packages() {
+  local pkgs=(zsh git openssh-client curl wget unzip fontconfig ca-certificates build-essential python3)
+  local missing=()
+  for p in "${pkgs[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
+  if ((${#missing[@]} == 0)); then log_ok "all base packages present"; return 0; fi
+  log_info "installing: ${missing[*]}"
+  sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${missing[@]}"
+}
+
+# ---------- 2. zsh + plugins + shell config ----------------------------------------
+install_zsh() {
+  local plug_dir="$HOME/.local/share/zsh/plugins"
+  mkdir -p "$plug_dir"
+  local repo name
+  for repo in zsh-users/zsh-autosuggestions zsh-users/zsh-syntax-highlighting; do
+    name="${repo#*/}"
+    if [[ -d "$plug_dir/$name/.git" ]]; then
+      git -C "$plug_dir/$name" pull -q --ff-only && log_ok "updated $name"
+    else
+      git clone -q --depth 1 "https://github.com/$repo.git" "$plug_dir/$name" && log_ok "installed $name"
+    fi
+  done
+  link_file "$ORBIT_DIR/zsh/zshrc" "$HOME/.zshrc"
+  touch "$HOME/.zshrc.local"
+  local zsh_path; zsh_path="$(command -v zsh)"
+  if [[ "$(getent passwd "$USER" | cut -d: -f7)" != "$zsh_path" ]]; then
+    sudo chsh -s "$zsh_path" "$USER" && log_ok "default shell set to zsh"
+  else
+    log_ok "zsh is already the default shell"
+  fi
+}
+
+# ---------- 3. git ---------------------------------------------------------------
+configure_git() {
+  git config --global init.defaultBranch main
+  git config --global pull.rebase false
+  git config --global fetch.prune true
+  git config --global core.autocrlf input
+  git config --global core.editor "code --wait"
+  git config --global color.ui auto
+
+  # Reuse the Windows Git Credential Manager so pushes use your Windows login.
+  local gcm="/mnt/c/Program Files/Git/mingw64/bin/git-credential-manager.exe"
+  if [[ -x "$gcm" ]]; then
+    git config --global credential.helper "$gcm"
+    log_ok "using Windows Git Credential Manager"
+  else
+    log_info "Git for Windows not found; credential helper left unchanged"
+  fi
+  log_ok "git configured ($(git --version))"
+}
+
+# ---------- 3b. git accounts over SSH (interactive) ----------------------------
+# Account 1 is the default identity (used everywhere). Every other account gets its
+# own folder: repos under that folder commit with that account's name/email and
+# push with that account's SSH key (via an SSH host alias + url.insteadOf).
+#
+# State is kept in ~/.config/git/accounts (one line per account):
+#   label|name|email|host|alias|folder|keyfile|settings_url
+ACCOUNTS_FILE="$HOME/.config/git/accounts"
+ACCOUNTS_GITCONFIG_DIR="$HOME/.config/git/accounts.d"
+SSH_BLOCK_START="# >>> orbit git accounts >>>"
+SSH_BLOCK_END="# <<< orbit git accounts <<<"
+
+# ask VAR "Prompt" "default" [validator]  -- loops until a valid, non-empty answer
+ask() {
+  local __var="$1" __prompt="$2" __def="${3:-}" __check="${4:-}" __ans
+  while true; do
+    if [[ -n "$__def" ]]; then
+      read -r -u 3 -p "    $__prompt [$__def]: " __ans || return 1
+      __ans="${__ans:-$__def}"
+    else
+      read -r -u 3 -p "    $__prompt: " __ans || return 1
+    fi
+    __ans="${__ans#"${__ans%%[![:space:]]*}"}"; __ans="${__ans%"${__ans##*[![:space:]]}"}"
+    if [[ -z "$__ans" ]]; then log_err "this is required"; continue; fi
+    if [[ -n "$__check" ]] && ! "$__check" "$__ans"; then continue; fi
+    printf -v "$__var" '%s' "$__ans"
+    return 0
+  done
+}
+ask_yes_no() { local a; read -r -u 3 -p "    $1 [y/N]: " a || return 1; [[ "$a" =~ ^[Yy] ]]; }
+pause_enter() { local a; read -r -u 3 -p "    $1" a || true; }
+
+valid_count()    { [[ "$1" =~ ^[1-9]$ ]] || { log_err "enter a number from 1 to 9"; return 1; }; }
+valid_label()    { [[ "$1" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { log_err "use lowercase letters, digits, - or _ (e.g. personal, work)"; return 1; }; }
+valid_email()    { [[ "$1" =~ ^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$ ]] || { log_err "that doesn't look like an email"; return 1; }; }
+valid_provider() { [[ "$1" =~ ^[1-4]$ ]] || { log_err "enter 1, 2, 3 or 4"; return 1; }; }
+# shellcheck disable=SC2088  # literal "~/" is intended here
+valid_folder()   { [[ "$1" == "~/"* || "$1" == /* ]] || { log_err "use an absolute path or one starting with ~/"; return 1; }; }
+
+setup_git_accounts() {
+  local tty_in="${TTY_IN:-/dev/tty}"
+  if ! { exec 3<"$tty_in"; } 2>/dev/null; then
+    log_warn "no terminal available for questions; skipped (run ./install.sh in a terminal)"
+    return 0
+  fi
+
+  if [[ -s "$ACCOUNTS_FILE" ]]; then
+    log_info "git accounts already set up:"
+    local l e h f
+    while IFS='|' read -r l _ e h _ f _; do
+      log_info "  $l  <$e>  $h  ${f:-(default)}"
+    done <"$ACCOUNTS_FILE"
+    if ! ask_yes_no "Set them up again?"; then
+      log_ok "keeping existing git accounts"; exec 3<&-; return 0
+    fi
+  fi
+
+  mkdir -p "$HOME/.ssh" "$HOME/.config/git"
+  chmod 700 "$HOME/.ssh"
+
+  local count
+  ask count "How many git accounts do you want to log in with (SSH)?" "" valid_count || return 1
+  local use_pass=0
+  ask_yes_no "Protect the SSH keys with a passphrase? (recommended; asked once per boot)" && use_pass=1
+
+  local -a rows=()
+  local -A seen_label=() seen_host=()
+  local i label name email pchoice host alias folder key keytype settings default_label default_name
+  default_name="$(git config --global user.name || true)"
+
+  for ((i = 1; i <= count; i++)); do
+    if ((i == 1)); then
+      printf '\n    %sAccount 1 of %d%s (default: used for every repo outside the other accounts'"'"' folders)\n' "$c_yellow" "$count" "$c_reset"
+    else
+      printf '\n    %sAccount %d of %d%s\n' "$c_yellow" "$i" "$count" "$c_reset"
+    fi
+
+    case $i in 1) default_label=personal ;; 2) default_label=work ;; *) default_label="" ;; esac
+    while true; do
+      ask label "Label" "$default_label" valid_label || return 1
+      [[ -z "${seen_label[$label]:-}" ]] && break
+      log_err "label '$label' is already used"
+    done
+    seen_label[$label]=1
+
+    printf '    Provider: 1) GitHub  2) GitLab  3) Azure DevOps  4) Bitbucket\n'
+    ask pchoice "Provider" "1" valid_provider || return 1
+    case $pchoice in
+      1) host=github.com;        settings="https://github.com/settings/ssh/new" ;;
+      2) host=gitlab.com;        settings="https://gitlab.com/-/user_settings/ssh_keys" ;;
+      3) host=ssh.dev.azure.com; settings="https://dev.azure.com" ;;
+      4) host=bitbucket.org;     settings="https://bitbucket.org/account/settings/ssh-keys/" ;;
+    esac
+
+    ask name  "Git name"  "$default_name" || return 1
+    default_name="$name"
+    ask email "Git email" "" valid_email || return 1
+
+    if ((i == 1)); then
+      folder=""
+    else
+      # shellcheck disable=SC2088
+      ask folder "Folder for this account's repos" "~/$label" valid_folder || return 1
+      folder="${folder/#\~/$HOME}"; folder="${folder%/}"
+      mkdir -p "$folder"
+    fi
+
+    # The first account on a host uses the real host name; later ones get an alias.
+    if [[ -z "${seen_host[$host]:-}" ]]; then
+      alias="$host"; seen_host[$host]=1
+    else
+      alias="${host%%.*}-$label"
+      [[ "$host" == ssh.dev.azure.com ]] && alias="azure-$label"
+    fi
+
+    # Azure DevOps has historically only accepted RSA keys; everything else gets ed25519.
+    keytype=ed25519; [[ "$host" == ssh.dev.azure.com ]] && keytype=rsa
+    key="$HOME/.ssh/id_${keytype}_${label}"
+    if [[ -f "$key" ]]; then
+      log_info "reusing existing key $key"
+    else
+      local -a kg=(ssh-keygen -q -t "$keytype" -C "$email" -f "$key")
+      [[ "$keytype" == rsa ]] && kg+=(-b 4096)
+      if ((use_pass)); then "${kg[@]}" <&3 || return 1; else "${kg[@]}" -N "" || return 1; fi
+      log_ok "created $key"
+    fi
+    rows+=("$label|$name|$email|$host|$alias|$folder|$key|$settings")
+  done
+  exec 3<&-   # questions done; reopened below for the "add your key" pauses
+
+  # ---- write state ----
+  printf '%s\n' "${rows[@]}" >"$ACCOUNTS_FILE"
+
+  # ---- ~/.ssh/config: replace our managed block ----
+  local ssh_cfg="$HOME/.ssh/config"
+  touch "$ssh_cfg"; chmod 600 "$ssh_cfg"
+  awk -v s="$SSH_BLOCK_START" -v e="$SSH_BLOCK_END" '$0==s{skip=1} !skip{print} $0==e{skip=0}' "$ssh_cfg" >"$ssh_cfg.tmp"
+  {
+    printf '%s\n' "$SSH_BLOCK_START"
+    local row
+    for row in "${rows[@]}"; do
+      IFS='|' read -r label name email host alias folder key settings <<<"$row"
+      if [[ "$host" == github.com ]]; then
+        # GitHub over port 443 works even on office networks that block port 22.
+        printf 'Host %s\n  HostName ssh.github.com\n  Port 443\n  User git\n  IdentityFile %s\n  IdentitiesOnly yes\n  AddKeysToAgent yes\n\n' \
+          "$alias" "$key"
+      else
+        printf 'Host %s\n  HostName %s\n  User git\n  IdentityFile %s\n  IdentitiesOnly yes\n  AddKeysToAgent yes\n\n' \
+          "$alias" "$host" "$key"
+      fi
+    done
+    printf '%s\n' "$SSH_BLOCK_END"
+  } >>"$ssh_cfg.tmp"
+  mv "$ssh_cfg.tmp" "$ssh_cfg"; chmod 600 "$ssh_cfg"
+  log_ok "wrote SSH host entries to ~/.ssh/config"
+
+  # ---- known_hosts, so the first connection doesn't stop to ask ----
+  local kh="$HOME/.ssh/known_hosts" h
+  touch "$kh"; chmod 600 "$kh"
+  for h in "${!seen_host[@]}"; do
+    if [[ "$h" == github.com ]]; then
+      ssh-keygen -F "[ssh.github.com]:443" -f "$kh" >/dev/null 2>&1 \
+        || ssh-keyscan -T 10 -p 443 -t ed25519,rsa ssh.github.com 2>/dev/null >>"$kh"
+    else
+      ssh-keygen -F "$h" -f "$kh" >/dev/null 2>&1 || ssh-keyscan -T 10 -t ed25519,rsa "$h" 2>/dev/null >>"$kh"
+    fi
+  done
+
+  # ---- git identities ----
+  # Remove includeIf entries from a previous run, then write fresh ones.
+  local key_name
+  while read -r key_name _; do
+    [[ -n "$key_name" ]] && git config --global --unset-all "$key_name" 2>/dev/null
+  done < <(git config --global --get-regexp '^includeif\..*\.path$' 2>/dev/null | grep -F "$ACCOUNTS_GITCONFIG_DIR" || true)
+  rm -rf "$ACCOUNTS_GITCONFIG_DIR"; mkdir -p "$ACCOUNTS_GITCONFIG_DIR"
+
+  local first=1
+  for row in "${rows[@]}"; do
+    IFS='|' read -r label name email host alias folder key settings <<<"$row"
+    if ((first)); then
+      git config --global user.name "$name"
+      git config --global user.email "$email"
+      first=0
+      continue
+    fi
+    local inc="$ACCOUNTS_GITCONFIG_DIR/$label.gitconfig"
+    {
+      printf '[user]\n  name = %s\n  email = %s\n' "$name" "$email"
+      if [[ "$alias" != "$host" ]]; then
+        printf '[url "git@%s:"]\n  insteadOf = git@%s:\n' "$alias" "$host"
+        [[ "$host" != ssh.dev.azure.com ]] && printf '  insteadOf = https://%s/\n' "$host"
+      fi
+    } >"$inc"
+    git config --global "includeIf.gitdir:$folder/.path" "$inc"
+  done
+  log_ok "git identities configured"
+
+  # ---- add each public key to its provider and test it ----
+  exec 3<"$tty_in" 2>/dev/null || true
+  for row in "${rows[@]}"; do
+    IFS='|' read -r label name email host alias folder key settings <<<"$row"
+    printf '\n    %s[%s]%s add this public key to %s (%s):\n\n' "$c_yellow" "$label" "$c_reset" "$host" "$email"
+    printf '    %s\n\n' "$(cat "$key.pub")"
+    [[ "$host" == ssh.dev.azure.com ]] && log_info "in Azure DevOps: User settings → SSH public keys → New key"
+    if have clip.exe; then
+      clip.exe <"$key.pub" && log_ok "copied to your Windows clipboard"
+    fi
+    if have explorer.exe; then
+      explorer.exe "$settings" >/dev/null 2>&1 || true
+      log_info "opened $settings in your browser (sign in to the $label account there)"
+    else
+      log_info "open: $settings"
+    fi
+
+    while true; do
+      pause_enter "Press Enter once the key is added… "
+      local out
+      out="$(ssh -T -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 "git@$alias" 2>&1 <&3)"
+      if grep -qiE "successfully authenticated|welcome to gitlab|authenticated via|shell access is not supported" <<<"$out"; then
+        log_ok "$label: SSH login works ($(head -1 <<<"$out" | tr -d '\r'))"
+        break
+      fi
+      log_err "$label: SSH login failed: $(head -1 <<<"$out" | tr -d '\r')"
+      ask_yes_no "Try again?" || { log_warn "$label: test skipped; check later with: ssh -T git@$alias"; break; }
+    done
+  done
+  exec 3<&-
+
+  # ---- how to use it ----
+  printf '\n'
+  log_info "How your accounts are used:"
+  for row in "${rows[@]}"; do
+    IFS='|' read -r label name email host alias folder key settings <<<"$row"
+    if [[ -z "$folder" ]]; then
+      log_info "  $label: default everywhere  -> git clone git@$host:<owner>/<repo>.git"
+    else
+      log_info "  $label: repos under ${folder/#$HOME/\~}  -> cd ${folder/#$HOME/\~} && gclone git@$host:<owner>/<repo>.git"
+    fi
+  done
+  return 0
+}
+
+# ---------- 4. oh-my-posh + theme -----------------------------------------------
+install_oh_my_posh() {
+  local url="https://github.com/JanDeDobbeleer/oh-my-posh/releases/latest/download/posh-linux-${ARCH_POSH}"
+  if have oh-my-posh; then
+    log_info "found $(oh-my-posh version); updating to latest"
+  fi
+  curl -fsSL -o "$LOCAL_BIN/oh-my-posh.tmp" "$url" \
+    && chmod +x "$LOCAL_BIN/oh-my-posh.tmp" \
+    && mv "$LOCAL_BIN/oh-my-posh.tmp" "$LOCAL_BIN/oh-my-posh" \
+    || return 1
+  log_ok "oh-my-posh $(oh-my-posh version)"
+  link_file "$ORBIT_DIR/posh/orbit.omp.json" "$HOME/.config/posh/orbit.omp.json"
+}
+
+# ---------- 5. Nerd Font (Linux + Windows) ------------------------------------
+install_nerd_font() {
+  local tmp; tmp="$(mktemp -d)"
+  local zip="$tmp/$NERD_FONT.zip"
+  curl -fsSL -o "$zip" "https://github.com/ryanoasis/nerd-fonts/releases/latest/download/$NERD_FONT.zip" || return 1
+  mkdir -p "$tmp/fonts"
+  # Only the four main styles of the regular (non-Mono, non-Propo) family.
+  unzip -q -o "$zip" "${NERD_FONT}NerdFont-Regular.ttf" "${NERD_FONT}NerdFont-Bold.ttf" \
+    "${NERD_FONT}NerdFont-Italic.ttf" "${NERD_FONT}NerdFont-BoldItalic.ttf" -d "$tmp/fonts" || return 1
+
+  # Linux side (for GUI apps under WSLg)
+  local linux_dir="$HOME/.local/share/fonts/NerdFonts"
+  mkdir -p "$linux_dir" && cp "$tmp"/fonts/*.ttf "$linux_dir/"
+  fc-cache -f "$linux_dir" >/dev/null 2>&1 && log_ok "installed $NERD_FONT_FACE for Linux"
+
+  # Windows side (this is what Windows Terminal and VS Code actually use)
+  if [[ "$WIN_OK" == 1 ]]; then
+    local win_stage="$WIN_TEMP/orbit-fonts"
+    rm -rf "$win_stage"; mkdir -p "$win_stage"
+    cp "$tmp"/fonts/*.ttf "$win_stage/"
+    cp "$ORBIT_DIR/windows/install_nerd_font.ps1" "$win_stage/"
+    powershell.exe -NoProfile -ExecutionPolicy Bypass \
+      -File "$(wslpath -w "$win_stage/install_nerd_font.ps1")" \
+      -SourceDir "$(wslpath -w "$win_stage")" | tr -d '\r' | sed 's/^/    /' || return 1
+    rm -rf "$win_stage"
+  else
+    log_warn "not on WSL (or SKIP_WINDOWS=1): Windows font install skipped"
+  fi
+  rm -rf "$tmp"
+}
+
+# ---------- 6. Miniconda -------------------------------------------------------
+install_miniconda() {
+  local prefix="$HOME/miniconda3"
+  if [[ -x "$prefix/bin/conda" ]]; then
+    log_ok "Miniconda already installed ($("$prefix/bin/conda" --version))"
+  else
+    local inst; inst="$(mktemp --suffix=.sh)"
+    curl -fsSL -o "$inst" "https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-${ARCH_CONDA}.sh" || return 1
+    bash "$inst" -b -u -p "$prefix" >/dev/null || return 1
+    rm -f "$inst"
+    log_ok "installed $("$prefix/bin/conda" --version)"
+  fi
+  # Accept the default-channel Terms of Service non-interactively (newer conda asks).
+  "$prefix/bin/conda" tos accept --override-channels --channel https://repo.anaconda.com/pkgs/main >/dev/null 2>&1 || true
+  "$prefix/bin/conda" tos accept --override-channels --channel https://repo.anaconda.com/pkgs/r >/dev/null 2>&1 || true
+  # Don't auto-activate base, and let oh-my-posh show the env instead of "(env)".
+  "$prefix/bin/conda" config --set auto_activate_base false
+  "$prefix/bin/conda" config --set changeps1 false
+  log_ok "conda configured (base not auto-activated)"
+}
+
+# ---------- 7. zoxide ----------------------------------------------------------
+install_zoxide() {
+  if have zoxide; then log_ok "zoxide already installed ($(zoxide --version))"; return 0; fi
+  if ! curl -fsSL https://raw.githubusercontent.com/ajeetdsouza/zoxide/main/install.sh \
+      | sh -s -- --bin-dir "$LOCAL_BIN" >/dev/null; then
+    log_warn "official installer failed; falling back to apt (may be an older version)"
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq zoxide || return 1
+  fi
+  hash -r
+  log_ok "installed $(zoxide --version)"
+}
+
+# ---------- 8. herdr -----------------------------------------------------------
+install_herdr() {
+  if have herdr; then log_ok "herdr already installed"; return 0; fi
+  curl -fsSL https://herdr.dev/install.sh | sh || return 1
+  hash -r
+  have herdr && log_ok "installed herdr" || log_warn "herdr installed; open a new shell if it's not on PATH yet"
+}
+
+# ---------- 9. Claude Code -----------------------------------------------------
+install_claude_code() {
+  if have claude; then log_ok "Claude Code already installed ($(claude --version 2>/dev/null | head -1)); it auto-updates"; return 0; fi
+  curl -fsSL https://claude.ai/install.sh | bash || return 1
+  log_ok "installed Claude Code (run 'claude' to sign in)"
+}
+
+# ---------- 10. VS Code (Windows) ----------------------------------------------
+install_vscode() {
+  if [[ "$WIN_OK" != 1 ]]; then log_warn "not on WSL (or SKIP_WINDOWS=1): skipping VS Code"; return 0; fi
+  local code_bin="$WIN_LOCALAPPDATA/Programs/Microsoft VS Code/bin/code"
+  [[ -x "$code_bin" ]] || code_bin="/mnt/c/Program Files/Microsoft VS Code/bin/code"
+  if [[ ! -x "$code_bin" ]]; then
+    log_info "installing VS Code with winget (user scope)…"
+    win_ps 'winget install -e --id Microsoft.VisualStudioCode --scope user --silent --accept-source-agreements --accept-package-agreements' \
+      | sed 's/^/    /'
+    code_bin="$WIN_LOCALAPPDATA/Programs/Microsoft VS Code/bin/code"
+    [[ -x "$code_bin" ]] || { log_err "VS Code install did not complete (is winget available?)"; return 1; }
+    log_ok "installed VS Code"
+  else
+    log_ok "VS Code already installed"
+  fi
+  local ext
+  for ext in ms-vscode-remote.remote-wsl ms-python.python ms-toolsai.jupyter; do
+    "$code_bin" --install-extension "$ext" --force >/dev/null 2>&1 && log_ok "extension $ext" || log_warn "could not install $ext"
+  done
+}
+
+# ---------- 11. Windows Terminal + VS Code font/colours ------------------------
+configure_windows_apps() {
+  if [[ "$WIN_OK" != 1 ]]; then log_warn "not on WSL (or SKIP_WINDOWS=1): skipping"; return 0; fi
+  local args=(--font "$NERD_FONT_FACE" --localappdata "$WIN_LOCALAPPDATA" --appdata "$WIN_APPDATA")
+  [[ "${SKIP_TERMINAL_THEME:-0}" == 1 ]] && args+=(--no-theme)
+  python3 "$ORBIT_DIR/windows/configure_windows_apps.py" "${args[@]}"
+}
+
+# ---------- component menu -------------------------------------------------------
+# Order matters: each item comes after the things it needs.
+#   git -> git_accounts (needs git; asks its questions early so the rest runs unattended)
+#   nerd_font -> oh_my_posh (icons) ; nerd_font + vscode -> windows_apps (sets both to the font)
+COMPONENT_KEYS=(git git_accounts zsh nerd_font oh_my_posh vscode windows_apps miniconda zoxide herdr claude_code)
+declare -A COMPONENT_NAME=(
+  [zsh]="zsh"                 [git]="Git"                  [git_accounts]="Git accounts (SSH)"
+  [oh_my_posh]="oh-my-posh"   [nerd_font]="Nerd Font"      [miniconda]="Miniconda"
+  [zoxide]="zoxide"           [herdr]="herdr"              [claude_code]="Claude Code"
+  [vscode]="VS Code"          [windows_apps]="Terminal look"
+)
+declare -A COMPONENT_DESC=(
+  [zsh]="Zsh as your default shell, with autosuggestions and syntax highlighting"
+  [git]="Git defaults (main branch, auto-prune, VS Code as editor)"
+  [git_accounts]="Log in to one or more git accounts over SSH (asks you questions)"
+  [oh_my_posh]="Your custom Gruvbox prompt theme"
+  [nerd_font]="JetBrainsMono Nerd Font on Windows and Linux (prompt icons)"
+  [miniconda]="Python + conda environments in ~/miniconda3"
+  [zoxide]="Smarter cd: jump to folders with  z <name>"
+  [herdr]="Terminal multiplexer for running AI coding agents"
+  [claude_code]="Anthropic's coding agent for the terminal"
+  [vscode]="VS Code on Windows + WSL, Python and Jupyter extensions"
+  [windows_apps]="Set Windows Terminal + VS Code to the Nerd Font and Gruvbox colours"
+)
+declare -A COMPONENT_FN=(
+  [zsh]=install_zsh                 [git]=configure_git              [git_accounts]=setup_git_accounts
+  [oh_my_posh]=install_oh_my_posh   [nerd_font]=install_nerd_font    [miniconda]=install_miniconda
+  [zoxide]=install_zoxide           [herdr]=install_herdr            [claude_code]=install_claude_code
+  [vscode]=install_vscode           [windows_apps]=configure_windows_apps
+)
+declare -A COMPONENT_WINDOWS_ONLY=([vscode]=1 [windows_apps]=1)
+declare -A SELECTED=()
+
+print_logo() {
+  local o=$'\e[38;2;254;128;25m' y=$'\e[38;2;250;189;47m' g=$'\e[38;2;184;187;38m'
+  local d=$'\e[38;2;146;131;116m' p=$'\e[38;2;80;73;69m' f=$'\e[38;2;235;219;178m' r="$c_reset"
+  local -a mark=(
+    "${d}      ·       ✦      ${r}"
+    "${d}   ·  ${p}╭─────╮${d}        ${r}"
+    "${o} ╭────${p}┤${g} ❯ ${y}_ ${p}├${o}─────${y}●${r}  "
+    "${o} ╰────${p}┤     ├${o}─────╯${r}  "
+    "${d}   ✦  ${p}╰─────╯${d}   ·    ${r}"
+    "                     "
+  )
+  local -a word=(
+    " ██████╗ ██████╗ ██████╗ ██╗████████╗"
+    "██╔═══██╗██╔══██╗██╔══██╗██║╚══██╔══╝"
+    "██║   ██║██████╔╝██████╔╝██║   ██║   "
+    "██║   ██║██╔══██╗██╔══██╗██║   ██║   "
+    "╚██████╔╝██║  ██║██████╔╝██║   ██║   "
+    " ╚═════╝ ╚═╝  ╚═╝╚═════╝ ╚═╝   ╚═╝   "
+  )
+  local -a shade=("$o" "$o" "$o" "$y" "$y" "$d")
+  local i
+  printf '\n'
+  for i in "${!word[@]}"; do
+    printf '  %s %s%s%s\n' "${mark[$i]}" "${shade[$i]}" "${word[$i]}" "$r"
+  done
+  local ver; ver="$(cat "$ORBIT_DIR/VERSION" 2>/dev/null || echo dev)"
+  printf '  %s%22s%s%s\n\n' "$d" "" "${f}wsl dev setup ${o}v${ver}${d}  ·  shell · prompt · python · git · ai tools" "$r"
+}
+
+show_intro() {
+  print_logo
+  cat <<EOF
+  Sets up this WSL machine as a ready-to-use AI/dev workstation:
+  shell, prompt, fonts, Python, git accounts, editors and AI tools.
+  Everything is safe to re-run; existing configs are backed up first.
+
+  It can install the following ${c_gray}(base packages like curl and unzip are always installed)${c_reset}:
+
+EOF
+  local i=1 key note
+  for key in "${COMPONENT_KEYS[@]}"; do
+    note=""
+    if [[ -n "${COMPONENT_WINDOWS_ONLY[$key]:-}" && "$WIN_OK" != 1 ]]; then
+      note=" ${c_gray}(Windows side; will be skipped: not on WSL)${c_reset}"
+    fi
+    printf '   %s%2d)%s %-19s %s%s%s%s\n' "$c_blue" "$i" "$c_reset" "${COMPONENT_NAME[$key]}" \
+      "$c_gray" "${COMPONENT_DESC[$key]}" "$c_reset" "$note"
+    i=$((i + 1))
+  done
+  printf '\n'
+}
+
+# Parse "1 3 5", "1,3,5", "2-6" or "all" into SELECTED. Returns 1 on invalid input.
+parse_selection() {
+  local input="${1//,/ }" tok a b n total=${#COMPONENT_KEYS[@]}
+  declare -A picked=()
+  [[ "$input" =~ ^[[:space:]]*all[[:space:]]*$ ]] && input="1-$total"
+  for tok in $input; do
+    if [[ "$tok" =~ ^([0-9]+)-([0-9]+)$ ]]; then
+      a=${BASH_REMATCH[1]}; b=${BASH_REMATCH[2]}
+      ((a >= 1 && b <= total && a <= b)) || { log_err "'$tok' is out of range (1-$total)"; return 1; }
+      for ((n = a; n <= b; n++)); do picked[$n]=1; done
+    elif [[ "$tok" =~ ^[0-9]+$ ]]; then
+      ((tok >= 1 && tok <= total)) || { log_err "'$tok' is out of range (1-$total)"; return 1; }
+      picked[$tok]=1
+    else
+      log_err "'$tok' isn't a number"; return 1
+    fi
+  done
+  ((${#picked[@]})) || { log_err "pick at least one number"; return 1; }
+  SELECTED=()
+  for n in "${!picked[@]}"; do SELECTED[${COMPONENT_KEYS[$((n - 1))]}]=1; done
+  return 0
+}
+
+component_number() { local i; for i in "${!COMPONENT_KEYS[@]}"; do [[ "${COMPONENT_KEYS[$i]}" == "$1" ]] && echo $((i + 1)); done; }
+
+select_all() { local k; for k in "${COMPONENT_KEYS[@]}"; do SELECTED[$k]=1; done; }
+
+choose_components() {
+  # Non-interactive overrides
+  if [[ -n "${COMPONENTS:-}" ]]; then
+    local k
+    for k in ${COMPONENTS//,/ }; do
+      [[ -n "${COMPONENT_FN[$k]:-}" ]] && SELECTED[$k]=1 || log_warn "unknown component '$k' ignored"
+    done
+    log_info "installing from COMPONENTS: ${!SELECTED[*]}"; return 0
+  fi
+  if [[ "${YES:-0}" == 1 ]]; then select_all; return 0; fi
+  if ! { exec 4<"${TTY_IN:-/dev/tty}"; } 2>/dev/null; then
+    log_warn "no terminal to ask questions; installing everything"; select_all; return 0
+  fi
+
+  local ans
+  while true; do
+    read -r -u 4 -p "  Do you want to install everything in this list? [y/n/q to quit]: " ans || { select_all; break; }
+    case "$ans" in
+      [Yy]|[Yy][Ee][Ss]) select_all; break ;;
+      [Qq]|[Qq][Uu][Ii][Tt]) printf '  Nothing installed. Bye!\n'; exit 0 ;;
+      [Nn]|[Nn][Oo])
+        while true; do
+          printf '\n  Type the numbers you want, separated by spaces or commas (ranges like 2-5 work).\n'
+          read -r -u 4 -p "  Install: " ans || return 1
+          parse_selection "$ans" || continue
+          printf '\n  You picked:\n'
+          local k
+          for k in "${COMPONENT_KEYS[@]}"; do
+            [[ -n "${SELECTED[$k]:-}" ]] && printf '   %s✓%s %s\n' "$c_green" "$c_reset" "${COMPONENT_NAME[$k]}"
+          done
+          local nf; nf="$(component_number nerd_font)"
+          [[ -n "${SELECTED[oh_my_posh]:-}" && -z "${SELECTED[nerd_font]:-}" ]] \
+            && log_warn "oh-my-posh needs a Nerd Font for its icons; add $nf unless you already have one"
+          [[ -n "${SELECTED[windows_apps]:-}" && -z "${SELECTED[nerd_font]:-}" ]] \
+            && log_warn "'Terminal look' points the terminal at the Nerd Font; add $nf unless it's already installed"
+          read -r -u 4 -p "  Install these? [Y/n]: " ans || break
+          [[ "$ans" =~ ^[Nn] ]] && continue
+          break
+        done
+        break ;;
+      *) log_err "please answer y, n or q" ;;
+    esac
+  done
+  exec 4<&-
+}
+
+# ---------- main ---------------------------------------------------------------
+main() {
+  resolve_repo_dir "$@"
+  detect_env
+  show_intro
+  choose_components
+  printf '\n%s\n' "${c_yellow}Setting up from $ORBIT_DIR (WSL: $IS_WSL, Windows steps: $WIN_OK)${c_reset}"
+  sudo -v || { log_err "sudo is required"; exit 1; }
+
+  run_step "Base packages" install_base_packages
+  local key
+  for key in "${COMPONENT_KEYS[@]}"; do
+    if [[ -n "${SELECTED[$key]:-}" ]]; then
+      run_step "${COMPONENT_NAME[$key]}" "${COMPONENT_FN[$key]}"
+    else
+      STEP_RESULTS+=("${c_gray}– ${COMPONENT_NAME[$key]} (not selected)${c_reset}")
+    fi
+  done
+
+  printf '\n%sSummary%s\n' "$c_blue" "$c_reset"
+  printf '  %s\n' "${STEP_RESULTS[@]}"
+  printf '\n%sDone.%s Close and reopen Windows Terminal to load the changes.\n' "$c_green" "$c_reset"
+  printf '  %sRe-run ./install.sh any time to add the things you skipped.%s\n' "$c_gray" "$c_reset"
+}
+
+[[ -n "${INSTALL_SH_NO_MAIN:-}" ]] || main "$@"

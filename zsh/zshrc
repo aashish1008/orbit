@@ -1,0 +1,106 @@
+# ~/.zshrc  (managed by ~/orbit; put machine-specific stuff in ~/.zshrc.local)
+
+# ---------- PATH ---------------------------------------------------------------
+export PATH="$HOME/.local/bin:$PATH"
+export EDITOR="code --wait"
+
+# ---------- history --------------------------------------------------------------
+HISTFILE="$HOME/.zsh_history"
+HISTSIZE=100000
+SAVEHIST=100000
+setopt share_history inc_append_history hist_ignore_all_dups hist_reduce_blanks hist_ignore_space
+setopt autocd interactive_comments no_beep
+
+# ---------- keys -----------------------------------------------------------------
+bindkey -e
+autoload -Uz up-line-or-beginning-search down-line-or-beginning-search
+zle -N up-line-or-beginning-search
+zle -N down-line-or-beginning-search
+bindkey '^[[A' up-line-or-beginning-search     # Up: search history by what you typed
+bindkey '^[[B' down-line-or-beginning-search   # Down
+bindkey '^[[1;5C' forward-word                 # Ctrl+Right
+bindkey '^[[1;5D' backward-word                # Ctrl+Left
+bindkey '^[[3~' delete-char                    # Delete
+
+# ---------- completion ---------------------------------------------------------
+[[ -d "$HOME/.zfunc" ]] && fpath=("$HOME/.zfunc" $fpath)
+autoload -Uz compinit && compinit -d "$HOME/.zcompdump"
+zstyle ':completion:*' menu select
+zstyle ':completion:*' matcher-list 'm:{a-z}={A-Za-z}'
+zstyle ':completion:*' list-colors "${(s.:.)LS_COLORS}"
+
+# ---------- conda ----------------------------------------------------------------
+if [[ -x "$HOME/miniconda3/bin/conda" ]]; then
+  eval "$("$HOME/miniconda3/bin/conda" shell.zsh hook)"
+fi
+
+# ---------- zoxide (z <dir>, zi for interactive) ---------------------------------
+command -v zoxide >/dev/null && eval "$(zoxide init zsh)"
+
+# ---------- prompt ---------------------------------------------------------------
+if command -v oh-my-posh >/dev/null; then
+  eval "$(oh-my-posh init zsh --config "$HOME/.config/posh/orbit.omp.json")"
+fi
+
+# ---------- ssh-agent (one agent per session; keys added on first use) -----------
+if [[ -z "$SSH_AUTH_SOCK" ]] || { ssh-add -l >/dev/null 2>&1; [[ $? -eq 2 ]]; }; then
+  export SSH_AUTH_SOCK="$HOME/.ssh/agent.sock"
+  ssh-add -l >/dev/null 2>&1
+  if [[ $? -eq 2 ]]; then
+    rm -f "$SSH_AUTH_SOCK"
+    eval "$(ssh-agent -a "$SSH_AUTH_SOCK")" >/dev/null
+  fi
+fi
+
+# ---------- git accounts ---------------------------------------------------------
+# gclone <url> [dir]: clone with the account that owns the current folder.
+# (git's per-folder config only kicks in after a repo exists, so clone needs help.)
+gclone() {
+  local url="$1"; shift
+  local f="$HOME/.config/git/accounts" label name email host alias folder key settings
+  if [[ -f "$f" ]]; then
+    while IFS='|' read -r label name email host alias folder key settings; do
+      if [[ -n "$folder" && "$alias" != "$host" && "$PWD/" == "$folder/"* ]]; then
+        url="${url/git@$host:/git@$alias:}"
+        url="${url/https:\/\/$host\//git@$alias:}"
+        print -P "%F{#928374}using git account: $label%f"
+      fi
+    done <"$f"
+  fi
+  git clone "$url" "$@"
+}
+# gwho: which account will this repo/folder use?
+gwho() {
+  echo "name:  $(git config user.name)"
+  echo "email: $(git config user.email)"
+  local r; r="$(git remote get-url origin 2>/dev/null)" && echo "remote: $r"
+}
+alias gaccounts='column -t -s"|" -N LABEL,NAME,EMAIL,HOST,ALIAS,FOLDER,KEY,URL ~/.config/git/accounts 2>/dev/null | cut -c1-140'
+
+# ---------- aliases --------------------------------------------------------------
+alias ls='ls --color=auto'
+alias ll='ls -lah --color=auto'
+alias la='ls -A --color=auto'
+alias ..='cd ..'
+alias ...='cd ../..'
+alias gs='git status -sb'
+alias ga='git add'
+alias gc='git commit'
+alias gp='git push'
+alias gl='git pull'
+alias gd='git diff'
+alias glog='git log --oneline --graph --decorate -20'
+alias ca='conda activate'
+alias cda='conda deactivate'
+alias cl='claude'
+alias reload='exec zsh'
+alias orbit='cd ~/orbit'
+alias explorer='explorer.exe'           # open Windows Explorer: explorer .
+
+# ---------- plugins (syntax highlighting must be last) ---------------------------
+_zp="$HOME/.local/share/zsh/plugins"
+[[ -f "$_zp/zsh-autosuggestions/zsh-autosuggestions.zsh" ]] && source "$_zp/zsh-autosuggestions/zsh-autosuggestions.zsh"
+ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE='fg=#928374'
+[[ -f "$HOME/.zshrc.local" ]] && source "$HOME/.zshrc.local"
+[[ -f "$_zp/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh" ]] && source "$_zp/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh"
+unset _zp
