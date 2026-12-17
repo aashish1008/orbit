@@ -83,13 +83,13 @@ orbit checks step 2 when it starts. If VS Code isn't installed yet, it shows a r
 
 ## Install
 
-Choose **one** way. In every command, replace `YOUR_GITHUB_USERNAME` with the GitHub account that hosts the copy of orbit you're installing (yours if you forked it), and `<windows-user>` with your Windows user name (`ls /mnt/c/Users/` shows it).
+Choose **one** way. In every command, replace `aashish1008` with the GitHub account that hosts the copy of orbit you're installing (yours if you forked it), and `<windows-user>` with your Windows user name (`ls /mnt/c/Users/` shows it).
 
 ### A. From GitHub (one command)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/YOUR_GITHUB_USERNAME/orbit/main/install.sh \
-  | ORBIT_REPO=https://github.com/YOUR_GITHUB_USERNAME/orbit.git bash
+curl -fsSL https://raw.githubusercontent.com/aashish1008/orbit/main/install.sh \
+  | ORBIT_REPO=https://github.com/aashish1008/orbit.git bash
 ```
 
 It clones orbit into `~/orbit` and starts the installer.
@@ -97,7 +97,7 @@ It clones orbit into `~/orbit` and starts the installer.
 ### B. With git
 
 ```bash
-git clone https://github.com/YOUR_GITHUB_USERNAME/orbit.git ~/orbit
+git clone https://github.com/aashish1008/orbit.git ~/orbit
 cd ~/orbit
 ./install.sh
 ```
