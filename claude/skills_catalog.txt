@@ -1,0 +1,48 @@
+# Claude Code skill packs offered by install.sh (component: claude_skills).
+# One skill per line:  category|pack|skill|what it does
+# Packs install as whole Claude Code plugins; this list is what each one gives you,
+# grouped by category for the installer menu. Category order = menu order.
+# Keep in sync with the plugins (see CLAUDE.md, "Claude skills").
+
+AI engineering & development|superpowers|using-superpowers|Teaches Claude how to find and use the other skills (loaded at session start)
+AI engineering & development|superpowers|dispatching-parallel-agents|Runs independent tasks in parallel subagents
+AI engineering & development|superpowers|writing-skills|Write and test new skills the right way
+AI engineering & development|superpowers|diagnosing-superpowers|Work out what went wrong in a session with the skills
+AI engineering & development|mattpocock|ask-matt|Points you to the right skill for what you want to do
+AI engineering & development|mattpocock|setup-matt-pocock-skills|One-time repo setup: issue tracker, triage labels, docs layout
+AI engineering & development|mattpocock|writing-for-agents|How to write skills, CLAUDE.md and other docs agents read
+AI engineering & development|mattpocock|retro|After a session, suggests improvements to the agent's setup
+AI engineering & development|mattpocock|wizard|Generates a step-by-step bash wizard for steps only a human can do
+Planning & workflow|superpowers|brainstorming|Draws out what you really want before any code is written
+Planning & workflow|superpowers|writing-plans|Turns a goal into a detailed implementation plan
+Planning & workflow|superpowers|executing-plans|Works through a plan in one session, with a final review
+Planning & workflow|superpowers|subagent-driven-development|One fresh subagent per plan task, reviewed after each
+Planning & workflow|mattpocock|grill-me|Interviews you about a plan until every open question is settled
+Planning & workflow|mattpocock|grilling|The interview method the other skills build on
+Planning & workflow|mattpocock|grill-with-docs|Grilling that also writes the glossary and decision records
+Planning & workflow|mattpocock|to-spec|Turns the conversation into a spec in your issue tracker
+Planning & workflow|mattpocock|to-tickets|Breaks a spec into small tickets with dependencies
+Planning & workflow|mattpocock|implement|Builds from a spec or tickets, test-first, then reviews
+Planning & workflow|mattpocock|implement-spec|Implements a whole spec on one branch with parallel subagents
+Planning & workflow|mattpocock|wayfinder|Maps out very large work as a set of decisions
+Planning & workflow|mattpocock|triage|Moves issues through triage
+Planning & workflow|mattpocock|to-questionnaire|Turns an open decision into a questionnaire to fill in
+System design & architecture|mattpocock|improve-codebase-architecture|Finds places to simplify the architecture, with an HTML report
+System design & architecture|mattpocock|codebase-design|Deep modules with small interfaces
+System design & architecture|mattpocock|domain-modeling|Sharpens the domain model, glossary and decision records
+System design & architecture|mattpocock|prototype|Builds a throwaway prototype to answer a design question
+Git & code review|superpowers|using-git-worktrees|Parallel branches in separate git worktrees
+Git & code review|superpowers|finishing-a-development-branch|Decide how to land a branch: merge, PR or clean up
+Git & code review|superpowers|requesting-code-review|Checklist before asking for a review
+Git & code review|superpowers|receiving-code-review|How to handle review feedback
+Git & code review|mattpocock|code-review|Reviews the diff against repo standards and the spec
+Git & code review|mattpocock|pr|Writes a PR description with evidence and merge risk
+Testing & debugging|superpowers|test-driven-development|Red, green, refactor
+Testing & debugging|superpowers|systematic-debugging|Four-step root-cause debugging
+Testing & debugging|superpowers|verification-before-completion|Proves a fix works before calling it done
+Testing & debugging|mattpocock|tdd|Test-first, one small vertical slice at a time
+Testing & debugging|mattpocock|diagnosing-bugs|Loop for hard bugs and slowdowns, ending in a regression test
+Productivity & learning|mattpocock|handoff|Sums up the session so another agent can carry on
+Productivity & learning|mattpocock|research|Researches from primary sources into a cited Markdown file
+Productivity & learning|mattpocock|teach|Teaches a concept over several sessions
+Productivity & learning|mattpocock|wait-what|Re-explains the last message in plain English

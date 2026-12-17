@@ -20,6 +20,7 @@ zsh/zshrc                          linked to ~/.zshrc; aliases, gclone/gwho/gacc
 posh/orbit.omp.json                oh-my-posh theme, linked to ~/.config/posh/orbit.omp.json
 windows/install_nerd_font.ps1      per-user font install on Windows (no admin)
 windows/configure_windows_apps.py  edits Windows Terminal + VS Code settings.json (JSONC-safe)
+claude/skills_catalog.txt          Claude skills offered by the claude_skills component (category|pack|skill|desc)
 windows/install_from_windows.ps1   launcher target: copies the repo into WSL ~/orbit, runs install.sh
 Install-Orbit.cmd                  double-click launcher for Windows
 assets/                            logo SVGs (text converted to paths) and social preview PNG
@@ -53,12 +54,13 @@ WSL (they show "will be skipped: not on WSL").
 current order and the reasons:
 
 ```
-git → git_accounts → zsh → nerd_font → oh_my_posh → vscode → windows_apps → miniconda → zoxide → herdr → claude_code
+git → git_accounts → zsh → nerd_font → oh_my_posh → vscode → windows_apps → miniconda → zoxide → herdr → claude_code → claude_skills
 ```
 
 - `git_accounts` needs git and asks its questions early, so the rest runs unattended.
 - `oh_my_posh` needs the font for icons.
 - `windows_apps` sets Windows Terminal **and** VS Code to the font, so it needs `nerd_font` and `vscode`.
+- `claude_skills` installs Claude Code plugins, so it needs `claude_code`.
 
 ### Adding or reordering a component
 
@@ -125,6 +127,30 @@ label|name|email|host|alias|folder|keyfile|settings_url
 - `gclone` in `zsh/zshrc` reads the same file. If you change the format,
   update both, and keep reading old lines.
 - Private keys never leave `~/.ssh` and are never printed or committed.
+
+## Claude skills
+
+- A **pack** is a Claude Code plugin from a GitHub marketplace. Packs are
+  defined in the `SKILL_PACK_*` maps in `install.sh` (name, one-letter tag,
+  marketplace repo, `plugin@marketplace`, home page).
+- Install with `claude plugin marketplace add <repo>` then
+  `claude plugin install <plugin@marketplace> --scope user`. Both are
+  non-interactive and safe to re-run. Packs install whole: don't copy single
+  skill folders into `~/.claude/skills` (skills call each other by plugin
+  name, and superpowers needs its session-start hook).
+- `claude/skills_catalog.txt` is what the menu shows: one skill per line,
+  `category|pack|skill|description`, grouped by category in menu order. It
+  must list exactly the skills each plugin ships (for Matt Pocock's pack,
+  only those in its `plugin.json`, not `in-progress/` or `misc/`). When you
+  add or update a pack, install it into a temp `HOME` and check the list.
+- `choose_skill_packs` asks right after `choose_components`, so the install
+  runs unattended. `SKILL_PACKS` answers it; with `YES=1` or `COMPONENTS`
+  and no `SKILL_PACKS`, all packs are installed.
+- Test without touching your real `~/.claude`:
+  ```bash
+  HOME=$(mktemp -d) SKILL_PACKS=superpowers INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$PWD" \
+    bash -c 'source ./install.sh; choose_skill_packs; install_claude_skills'
+  ```
 
 ## Prompt theme (`posh/orbit.omp.json`)
 
