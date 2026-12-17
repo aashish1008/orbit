@@ -6,7 +6,7 @@
 #   zsh (default shell) + autosuggestions + syntax highlighting
 #   git + any number of git accounts over SSH (asked interactively)
 #   oh-my-posh (custom Gruvbox theme), JetBrainsMono Nerd Font
-#   Miniconda, zoxide, herdr, Claude Code
+#   Miniconda, zoxide, herdr, Claude Code + Claude skill packs (superpowers, Matt Pocock)
 #   VS Code on Windows, with the WSL + Python extensions
 #   Windows Terminal + VS Code terminal set to the Nerd Font (Gruvbox colours)
 #
@@ -21,7 +21,8 @@
 #   YES=1                             install everything without asking
 #   COMPONENTS="zsh,git,miniconda"    install only these, without asking
 #                                     (zsh git git_accounts oh_my_posh nerd_font miniconda
-#                                      zoxide herdr claude_code vscode windows_apps)
+#                                      zoxide herdr claude_code claude_skills vscode windows_apps)
+#   SKILL_PACKS="superpowers,mattpocock"  Claude skill packs to install without asking (or "none")
 #   SKIP_WINDOWS=1                    skip all Windows-side steps (fonts, VS Code, terminal)
 #   SKIP_TERMINAL_THEME=1             set the font in Windows Terminal but leave its colours alone
 #   ORBIT_REPO=<git url>           repo to clone when run via curl
@@ -587,6 +588,108 @@ install_claude_code() {
   log_ok "installed Claude Code (run 'claude' to sign in)"
 }
 
+# ---------- 9b. Claude skills (plugin packs) -------------------------------------
+# Each pack is a Claude Code plugin from a GitHub marketplace; it installs whole.
+# claude/skills_catalog.txt lists every skill per pack, grouped by category.
+SKILL_PACK_KEYS=(superpowers mattpocock)
+declare -A SKILL_PACK_NAME=([superpowers]="superpowers" [mattpocock]="Matt Pocock skills")
+declare -A SKILL_PACK_TAG=([superpowers]="S" [mattpocock]="M")
+declare -A SKILL_PACK_REPO=([superpowers]="obra/superpowers-marketplace" [mattpocock]="mattpocock/skills")
+declare -A SKILL_PACK_PLUGIN=([superpowers]="superpowers@superpowers-marketplace" [mattpocock]="mattpocock-skills@mattpocock")
+declare -A SKILL_PACK_HOME=([superpowers]="github.com/obra/superpowers" [mattpocock]="github.com/mattpocock/skills")
+declare -A SKILL_PACKS_SELECTED=()
+
+skill_count() { grep -c "^[^#|]*|$1|" "$ORBIT_DIR/claude/skills_catalog.txt" 2>/dev/null || echo 0; }
+
+show_skills_catalog() {
+  local f="$ORBIT_DIR/claude/skills_catalog.txt" cat pack skill desc last="" k legend=""
+  [[ -f "$f" ]] || { log_warn "skills list not found ($f)"; return 0; }
+  for k in "${SKILL_PACK_KEYS[@]}"; do
+    legend+="  ${c_blue}[${SKILL_PACK_TAG[$k]}]${c_reset} ${SKILL_PACK_NAME[$k]}"
+  done
+  printf '\n  %sClaude skills, grouped by what they help with%s   %s\n' "$c_yellow" "$c_reset" "$legend"
+  while IFS='|' read -r cat pack skill desc; do
+    [[ -z "$cat" || "$cat" == \#* ]] && continue
+    if [[ "$cat" != "$last" ]]; then printf '\n  %s%s%s\n' "$c_green" "$cat" "$c_reset"; last="$cat"; fi
+    printf '    %s[%s]%s %-31s %s%s%s\n' "$c_blue" "${SKILL_PACK_TAG[$pack]:-?}" "$c_reset" "$skill" "$c_gray" "$desc" "$c_reset"
+  done <"$f"
+  printf '\n'
+}
+
+# Ask which packs to install (early, so the install runs unattended).
+# SKILL_PACKS="superpowers,mattpocock" (or "none") answers without asking.
+choose_skill_packs() {
+  local k
+  SKILL_PACKS_SELECTED=()
+  if [[ -n "${SKILL_PACKS:-}" ]]; then
+    [[ "$SKILL_PACKS" == none ]] && return 0
+    for k in ${SKILL_PACKS//,/ }; do
+      [[ -n "${SKILL_PACK_REPO[$k]:-}" ]] && SKILL_PACKS_SELECTED[$k]=1 || log_warn "unknown skill pack '$k' ignored"
+    done
+    return 0
+  fi
+  if [[ -n "${COMPONENTS:-}" || "${YES:-0}" == 1 ]] || ! { exec 4<"${TTY_IN:-/dev/tty}"; } 2>/dev/null; then
+    for k in "${SKILL_PACK_KEYS[@]}"; do SKILL_PACKS_SELECTED[$k]=1; done
+    return 0
+  fi
+
+  show_skills_catalog
+  printf '  %sSkill packs%s %s(each pack installs all of its skills)%s\n' "$c_yellow" "$c_reset" "$c_gray" "$c_reset"
+  local i=1 n=${#SKILL_PACK_KEYS[@]}
+  for k in "${SKILL_PACK_KEYS[@]}"; do
+    printf '   %s%2d)%s [%s] %-20s %2s skills   %s%s%s\n' "$c_blue" "$i" "$c_reset" "${SKILL_PACK_TAG[$k]}" \
+      "${SKILL_PACK_NAME[$k]}" "$(skill_count "$k")" "$c_gray" "${SKILL_PACK_HOME[$k]}" "$c_reset"
+    i=$((i + 1))
+  done
+  local ans tok ok
+  while true; do
+    printf '%s' "  Install which skill packs? (numbers like 1 2, all, or none): "
+    read -r -u 4 ans || break
+    ans="${ans//,/ }"
+    [[ "$ans" =~ ^[[:space:]]*all[[:space:]]*$ ]] && ans="$(seq -s ' ' 1 "$n")"
+    [[ "$ans" =~ ^[[:space:]]*none[[:space:]]*$ ]] && { SKILL_PACKS_SELECTED=(); break; }
+    ok=1; SKILL_PACKS_SELECTED=()
+    for tok in $ans; do
+      if [[ "$tok" =~ ^[0-9]+$ ]] && ((tok >= 1 && tok <= n)); then
+        SKILL_PACKS_SELECTED[${SKILL_PACK_KEYS[$((tok - 1))]}]=1
+      else
+        log_err "'$tok' isn't one of 1-$n"; ok=0; break
+      fi
+    done
+    ((ok)) || continue
+    ((${#SKILL_PACKS_SELECTED[@]})) || { log_err "type at least one number, all, or none"; continue; }
+    break
+  done
+  exec 4<&-
+}
+
+install_claude_skills() {
+  if ! have claude; then
+    log_err "Claude Code isn't installed yet"
+    log_info "re-run ./install.sh and pick $(component_number claude_code) $(component_number claude_skills)"
+    return 1
+  fi
+  if ((${#SKILL_PACKS_SELECTED[@]} == 0)); then log_info "no skill packs picked; nothing to do"; return 0; fi
+  local k name rc=0 installed
+  installed="$(claude plugin list 2>/dev/null || true)"
+  for k in "${SKILL_PACK_KEYS[@]}"; do
+    [[ -n "${SKILL_PACKS_SELECTED[$k]:-}" ]] || continue
+    name="${SKILL_PACK_NAME[$k]}"
+    if grep -qF "${SKILL_PACK_PLUGIN[$k]}" <<<"$installed"; then
+      log_ok "$name already installed (update with: claude plugin update ${SKILL_PACK_PLUGIN[$k]})"; continue
+    fi
+    spin "adding the $name marketplace (${SKILL_PACK_REPO[$k]})" \
+      claude plugin marketplace add "${SKILL_PACK_REPO[$k]}" || { rc=1; continue; }
+    spin "installing $name" claude plugin install "${SKILL_PACK_PLUGIN[$k]}" --scope user || { rc=1; continue; }
+    log_ok "$name: $(skill_count "$k") skills installed"
+  done
+  if ((rc != 0)); then
+    log_info "check your internet connection (GitHub must be reachable), then re-run ./install.sh and pick $(component_number claude_skills)"
+    return 1
+  fi
+  log_info "start a new 'claude' session to load them; list them with: claude plugin list"
+}
+
 # ---------- 10. VS Code (Windows) ----------------------------------------------
 # Print the path of the Windows VS Code CLI (usable from WSL), or nothing if not installed.
 find_vscode() {
@@ -680,12 +783,13 @@ configure_windows_apps() {
 # Order matters: each item comes after the things it needs.
 #   git -> git_accounts (needs git; asks its questions early so the rest runs unattended)
 #   nerd_font -> oh_my_posh (icons) ; nerd_font + vscode -> windows_apps (sets both to the font)
-COMPONENT_KEYS=(git git_accounts zsh nerd_font oh_my_posh vscode windows_apps miniconda zoxide herdr claude_code)
+#   claude_code -> claude_skills (skills are Claude Code plugins)
+COMPONENT_KEYS=(git git_accounts zsh nerd_font oh_my_posh vscode windows_apps miniconda zoxide herdr claude_code claude_skills)
 declare -A COMPONENT_NAME=(
   [zsh]="zsh"                 [git]="Git"                  [git_accounts]="Git accounts (SSH)"
   [oh_my_posh]="oh-my-posh"   [nerd_font]="Nerd Font"      [miniconda]="Miniconda"
   [zoxide]="zoxide"           [herdr]="herdr"              [claude_code]="Claude Code"
-  [vscode]="VS Code"          [windows_apps]="Terminal look"
+  [vscode]="VS Code"          [windows_apps]="Terminal look"  [claude_skills]="Claude skills"
 )
 declare -A COMPONENT_DESC=(
   [zsh]="Zsh as your default shell, with autosuggestions and syntax highlighting"
@@ -697,6 +801,7 @@ declare -A COMPONENT_DESC=(
   [zoxide]="Smarter cd: jump to folders with  z <name>"
   [herdr]="Terminal multiplexer for running AI coding agents"
   [claude_code]="Anthropic's coding agent for the terminal"
+  [claude_skills]="Skill packs for Claude Code: superpowers, Matt Pocock (you pick)"
   [vscode]="VS Code on Windows + WSL, Python and Jupyter extensions"
   [windows_apps]="Set Windows Terminal + VS Code to the Nerd Font and Gruvbox colours"
 )
@@ -705,6 +810,7 @@ declare -A COMPONENT_FN=(
   [oh_my_posh]=install_oh_my_posh   [nerd_font]=install_nerd_font    [miniconda]=install_miniconda
   [zoxide]=install_zoxide           [herdr]=install_herdr            [claude_code]=install_claude_code
   [vscode]=install_vscode           [windows_apps]=configure_windows_apps
+  [claude_skills]=install_claude_skills
 )
 declare -A COMPONENT_WINDOWS_ONLY=([vscode]=1 [windows_apps]=1)
 declare -A SELECTED=()
@@ -823,6 +929,8 @@ choose_components() {
             && log_warn "oh-my-posh needs a Nerd Font for its icons; add $nf unless you already have one"
           [[ -n "${SELECTED[windows_apps]:-}" && -z "${SELECTED[nerd_font]:-}" ]] \
             && log_warn "'Terminal look' points the terminal at the Nerd Font; add $nf unless it's already installed"
+          [[ -n "${SELECTED[claude_skills]:-}" && -z "${SELECTED[claude_code]:-}" ]] && ! have claude \
+            && log_warn "Claude skills need Claude Code; add $(component_number claude_code)"
           printf '%s' "  Install these? [Y/n]: "; read -r -u 4 ans || break
           [[ "$ans" =~ ^[Nn] ]] && continue
           break
@@ -841,6 +949,7 @@ main() {
   show_intro
   check_vscode_first
   choose_components
+  [[ -n "${SELECTED[claude_skills]:-}" ]] && choose_skill_packs
   printf '\n%s\n' "${c_yellow}Setting up from $ORBIT_DIR (WSL: $IS_WSL, Windows steps: $WIN_OK)${c_reset}"
   sudo -v || { log_err "sudo is required"; exit 1; }
 

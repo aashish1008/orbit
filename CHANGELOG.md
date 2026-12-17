@@ -6,6 +6,7 @@
 - Prompt: shows which git account the repo uses, as `Your Name (label)` (e.g. `personal` or `work`), matched from `~/.config/git/accounts`
 - Prompt: today's date (DD/MM/YYYY) on the right of the input line, under the time
 - Prompt: the active conda/Python env now shows with a panda icon and the env name
+- New item **Claude skills** (12): installs the superpowers and Matt Pocock skill packs as Claude Code plugins. The installer shows every skill grouped by category, then asks which packs you want. `SKILL_PACKS` installs them without asking
 
 ## 1.0.1 (17/12/2026)
 

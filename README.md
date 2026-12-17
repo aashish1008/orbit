@@ -22,6 +22,7 @@
 - [What the installer asks](#what-the-installer-asks)
 - [After installing](#after-installing)
 - [Git accounts (SSH)](#git-accounts-ssh)
+- [Claude skills](#claude-skills)
 - [Everyday use](#everyday-use)
 - [Customising](#customising)
 - [Options](#options)
@@ -48,6 +49,7 @@
 | 9 | **zoxide** | Smarter `cd`: jump to folders with `z <name>` |
 | 10 | **herdr** | Terminal multiplexer for running AI coding agents |
 | 11 | **Claude Code** | Anthropic's coding agent for the terminal |
+| 12 | **Claude skills** | Skill packs for Claude Code: [superpowers](https://github.com/obra/superpowers) and [Matt Pocock's skills](https://github.com/mattpocock/skills). You see every skill grouped by category, then pick the packs |
 
 Items install in this order, each after the things it needs. You can install everything or pick only some.
 
@@ -131,8 +133,9 @@ Extract the zip and double-click **`Install-Orbit.cmd`**. It copies orbit into `
    - Paste the key with **Ctrl+V**, give it a title (e.g. `laptop-wsl`), and save.
    - Go back to the terminal and press **Enter**. orbit tests the login and confirms it works.
    - For Azure DevOps, go to **User settings → SSH public keys → New Key**.
-5. **Progress:** big downloads show a progress bar, and slow steps show a spinner with a timer.
-6. **Summary:** ✓ installed, ✗ failed, – not selected.
+5. **Claude skills** (if picked): a list of every skill, grouped by category (AI engineering, planning, system design, git, testing, productivity), then which packs to install: `1 2`, `all` or `none`.
+6. **Progress:** big downloads show a progress bar, and slow steps show a spinner with a timer.
+7. **Summary:** ✓ installed, ✗ failed, – not selected.
 
 ---
 
@@ -191,6 +194,38 @@ To change accounts later, run `./install.sh`, pick `2`, and answer `y` to "Set t
 
 ---
 
+## Claude skills
+
+Skills teach Claude Code repeatable ways of working, such as planning before coding, test-driven development or reviewing a branch. orbit offers two packs. Each pack is a Claude Code plugin, and it installs with all of its skills.
+
+| Pack | Skills | Source |
+|---|---|---|
+| `[S]` superpowers | 15 | [github.com/obra/superpowers](https://github.com/obra/superpowers) |
+| `[M]` Matt Pocock skills | 27 | [github.com/mattpocock/skills](https://github.com/mattpocock/skills) |
+
+What they cover:
+
+| Category | Examples |
+|---|---|
+| AI engineering & development | `dispatching-parallel-agents`, `writing-skills`, `writing-for-agents`, `wizard` |
+| Planning & workflow | `brainstorming`, `writing-plans`, `grill-me`, `to-spec`, `to-tickets`, `implement` |
+| System design & architecture | `improve-codebase-architecture`, `codebase-design`, `domain-modeling`, `prototype` |
+| Git & code review | `using-git-worktrees`, `finishing-a-development-branch`, `requesting-code-review`, `pr` |
+| Testing & debugging | `test-driven-development`, `systematic-debugging`, `tdd`, `diagnosing-bugs` |
+| Productivity & learning | `handoff`, `research`, `teach`, `wait-what` |
+
+The full list with descriptions is in [`claude/skills_catalog.txt`](claude/skills_catalog.txt).
+
+```bash
+claude plugin list                                          # see what's installed
+claude plugin update superpowers@superpowers-marketplace   # update a pack
+claude plugin uninstall mattpocock-skills@mattpocock        # remove a pack
+```
+
+Skills load in the next `claude` session. Install without questions with `SKILL_PACKS="superpowers,mattpocock"` (see [Options](#options)).
+
+---
+
 ## Everyday use
 
 | Task | Command |
@@ -227,7 +262,8 @@ Set these before `./install.sh`, e.g. `YES=1 ./install.sh`:
 | Variable | Effect |
 |---|---|
 | `YES=1` | install everything without asking |
-| `COMPONENTS="git,zsh,miniconda"` | install only these, without asking (`git git_accounts zsh nerd_font oh_my_posh vscode windows_apps miniconda zoxide herdr claude_code`) |
+| `COMPONENTS="git,zsh,miniconda"` | install only these, without asking (`git git_accounts zsh nerd_font oh_my_posh vscode windows_apps miniconda zoxide herdr claude_code claude_skills`) |
+| `SKILL_PACKS="superpowers,mattpocock"` | Claude skill packs to install without asking (`none` for no packs). With `YES=1` or `COMPONENTS`, both packs are installed unless this is set |
 | `SKIP_WINDOWS=1` | Linux only: no Windows font, VS Code or terminal changes |
 | `SKIP_TERMINAL_THEME=1` | set the font in Windows Terminal but keep your colours |
 | `NERD_FONT`, `NERD_FONT_FACE` | use another Nerd Font |
@@ -249,6 +285,8 @@ Set these before `./install.sh`, e.g. `YES=1 ./install.sh`:
 | `code: command not found` in WSL | VS Code was installed without **Add to PATH**: reinstall it, tick that option, open a new terminal |
 | `SSH login failed` | check the key was added to the **right** account, then test with `ssh -T git@<host-or-alias>` |
 | Commits show the wrong email | run `gwho`; move the repo into the account's folder, or see [Repos outside the account folders](#repos-outside-the-account-folders) |
+| Claude skills ✗ with "Claude Code isn't installed" | re-run `./install.sh` and pick `11 12` |
+| Claude skills don't show up in Claude | start a new `claude` session; check with `claude plugin list` |
 | `claude`, `herdr` or `z` not found | open a new terminal or run `reload` |
 | A step seems stuck | big downloads (font, Miniconda) can take a few minutes; the progress bar or spinner shows it's working |
 | Any item shows ✗ | re-run `./install.sh` and pick just that number; it's safe to repeat |
@@ -291,6 +329,7 @@ install.sh                         main installer (each step independent; summar
 VERSION, CHANGELOG.md, LICENSE     release info
 assets/                            logo (SVG), icon, social preview image
 zsh/zshrc                          shell config and git-account helpers
+claude/skills_catalog.txt          Claude skills offered, by category and pack
 posh/orbit.omp.json                oh-my-posh theme
 windows/install_from_windows.ps1   copies orbit into WSL and runs install.sh
 windows/install_nerd_font.ps1      per-user font install on Windows
