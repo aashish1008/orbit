@@ -6,6 +6,7 @@
 - Prompt: today's date (DD/MM/YYYY) on the right of the input line, under the time
 - Prompt: the active conda/Python env now shows with a panda icon and the env name
 - New item **Claude skills** (12): installs the superpowers and Matt Pocock skill packs as Claude Code plugins. The installer shows every skill grouped by category, then asks which packs you want. `SKILL_PACKS` installs them without asking
+- Running `./install.sh` from the Windows drive a second time no longer fails with "Permission denied" while copying to `~/orbit` (read-only git files from the earlier copy are now replaced)
 
 ## 1.0.2 (17/12/2026)
 

@@ -83,7 +83,8 @@ resolve_repo_dir() {
         local home_dir="$HOME/orbit"
         printf '%s\n' "${c_yellow}orbit is on the Windows drive; copying it to $home_dir…${c_reset}"
         mkdir -p "$home_dir"
-        cp -RT "$dir" "$home_dir" || { log_err "copy to $home_dir failed"; exit 1; }
+        # -f: replace read-only files from an earlier copy (git objects are 0444).
+        cp -RTf "$dir" "$home_dir" || { log_err "copy to $home_dir failed"; exit 1; }
         fix_line_endings "$home_dir"
         chmod +x "$home_dir/install.sh"
         exec bash "$home_dir/install.sh" "$@"
