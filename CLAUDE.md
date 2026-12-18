@@ -17,11 +17,9 @@ whoever edits the repo.
 ```
 install.sh                         the installer (all logic lives here)
 zsh/zshrc                          linked to ~/.zshrc; aliases, gclone/gwho/gaccounts, ssh-agent,
-                                   the `orbit` command (`orbit`, `orbit --reload`, `orbit account`, `orbit doctor`,
-                                   `orbit uninstall`, `orbit --help`)
+                                   the `orbit` command (`orbit`, `orbit --reload`, `orbit account`, `orbit doctor`, `orbit --help`)
 bin/orbit-account                  folder → git account rules (includeIf); used by `orbit account` and install.sh
 bin/orbit-doctor                   `orbit doctor`: read-only checks; ✗ = broken (exit 1), ! = warning, each with a fix
-bin/orbit-uninstall                `orbit uninstall`: undoes orbit's changes, asks per step, saves copies first
 tests/run_tests.sh                 the test suite (temp HOMEs only); run locally and in CI
 .github/workflows/checks.yml       GitHub Actions: installs zsh, shellcheck, oh-my-posh and runs the tests
 posh/orbit.omp.json                oh-my-posh theme, linked to ~/.config/posh/orbit.omp.json
@@ -80,8 +78,6 @@ git → git_accounts → zsh → nerd_font → oh_my_posh → vscode → windows
    list), and any troubleshooting row that says "pick N".
 5. Add it to `CHANGELOG.md`.
 6. If it can break silently, add a check to `bin/orbit-doctor`.
-7. If it changes config, add an undo step to `bin/orbit-uninstall` (save a
-   copy first with `save`, ask before changing, never touch SSH keys or repos).
 
 Menu numbers are derived from position, so **reordering changes the numbers
 users type**. Grep the README for `pick` and fix every reference.

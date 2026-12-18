@@ -175,73 +175,13 @@ def configure_vscode(appdata: Path, font: str) -> bool:
     return True
 
 
-def terminal_settings_paths(localappdata: Path) -> list:
-    return [p for p in (
-        localappdata / "Packages/Microsoft.WindowsTerminal_8wekyb3d8bbwe/LocalState/settings.json",
-        localappdata / "Packages/Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe/LocalState/settings.json",
-        localappdata / "Microsoft/Windows Terminal/settings.json",
-    ) if p.exists()]
-
-
-def undo_windows_terminal(localappdata: Path, font: str) -> bool:
-    """Remove only what orbit set: the font face, the Gruvbox Dark scheme and its use."""
-    ok = True
-    for path in terminal_settings_paths(localappdata):
-        try:
-            data = load_jsonc(path)
-        except json.JSONDecodeError as exc:
-            print(f"    ✗ could not parse {path}: {exc}")
-            ok = False
-            continue
-        before = json.dumps(data, sort_keys=True)
-        profiles = data.get("profiles")
-        defaults = profiles.get("defaults", {}) if isinstance(profiles, dict) else {}
-        font_cfg = defaults.get("font")
-        if isinstance(font_cfg, dict) and font_cfg.get("face") == font:
-            del font_cfg["face"]
-            if not font_cfg:
-                del defaults["font"]
-        if defaults.get("colorScheme") == GRUVBOX_DARK["name"]:
-            del defaults["colorScheme"]
-        if isinstance(data.get("schemes"), list):
-            data["schemes"] = [x for x in data["schemes"] if x.get("name") != GRUVBOX_DARK["name"]]
-        if json.dumps(data, sort_keys=True) == before:
-            print(f"    ✓ Windows Terminal has no orbit settings: {path.parent.parent.name}")
-            continue
-        save_with_backup(path, data, original_exists=True)
-        print("    ✓ Windows Terminal: removed orbit's font and Gruvbox Dark scheme")
-    return ok
-
-
-def undo_vscode(appdata: Path, font: str) -> bool:
-    path = appdata / "Code/User/settings.json"
-    if not path.exists():
-        return True
-    try:
-        data = load_jsonc(path)
-    except json.JSONDecodeError as exc:
-        print(f"    ✗ could not parse {path}: {exc}")
-        return False
-    if data.get("terminal.integrated.fontFamily") != f"'{font}', monospace":
-        print("    ✓ VS Code has no orbit terminal font")
-        return True
-    del data["terminal.integrated.fontFamily"]
-    save_with_backup(path, data, original_exists=True)
-    print("    ✓ VS Code: removed orbit's terminal font")
-    return True
-
-
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--font", required=True)
     ap.add_argument("--localappdata", required=True, type=Path)
     ap.add_argument("--appdata", required=True, type=Path)
     ap.add_argument("--no-theme", action="store_true")
-    ap.add_argument("--undo", action="store_true", help="remove orbit's font and colour settings again")
     args = ap.parse_args()
-    if args.undo:
-        ok = undo_windows_terminal(args.localappdata, args.font)
-        return 0 if undo_vscode(args.appdata, args.font) and ok else 1
     ok = configure_windows_terminal(args.localappdata, args.font, theme=not args.no_theme)
     ok = configure_vscode(args.appdata, args.font) and ok
     return 0 if ok else 1
