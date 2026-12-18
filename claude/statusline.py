@@ -7,6 +7,7 @@ session on stdin; whatever it prints becomes the status line.
   statusline.py                      render from stdin with the theme in the conf file
   statusline.py --theme NAME         render with another theme
   statusline.py --demo normal|warning [--theme NAME]   render sample numbers
+  statusline.py --list | --set THEME | --install | --check
 
 Settings live in ~/.config/orbit/claude-statusline.conf (key=value):
   theme=gruvbox      gruvbox, boxed, pills, table or gauge
@@ -22,6 +23,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -434,6 +436,80 @@ def render(s: Stats, theme: str) -> str:
     return "\n".join(THEMES.get(theme, theme_gruvbox)(s))
 
 
+# ---------- picking and installing ----------------------------------------------------------------------
+
+COMMAND = "python3 ~/orbit/claude/statusline.py"
+STATUS_LINE = {"type": "command", "command": COMMAND, "padding": 0}
+
+
+def settings_path() -> Path:
+    return Path.home() / ".claude" / "settings.json"
+
+
+def load_jsonc(path: Path) -> dict:
+    """settings.json may contain comments; reuse the Windows script's JSONC reader."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "windows"))
+    from configure_windows_apps import load_jsonc as _load  # noqa: E402
+
+    return _load(path)
+
+
+def resolve_theme(value: str) -> str | None:
+    if value.isdigit() and 1 <= int(value) <= len(THEME_NAMES):
+        return THEME_NAMES[int(value) - 1]
+    return value if value in THEMES else None
+
+
+def list_themes(conf: dict) -> None:
+    for i, name in enumerate(THEME_NAMES, 1):
+        s = demo_stats("normal")
+        s.currency = conf["currency"]
+        print(f"  {i}) {name}")
+        for line in render(s, name).splitlines():
+            print("     " + line)
+        print()
+
+
+def set_theme(value: str) -> int:
+    theme = resolve_theme(value)
+    if not theme:
+        print(f"unknown theme '{value}': pick 1-{len(THEME_NAMES)} or one of {', '.join(THEME_NAMES)}", file=sys.stderr)
+        return 2
+    path = conf_path()
+    try:
+        lines = [l for l in path.read_text(encoding="utf-8").splitlines() if not l.strip().startswith("theme=")]
+    except OSError:
+        lines = []
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join([f"theme={theme}"] + lines) + "\n", encoding="utf-8")
+    print(f"Claude status line theme: {theme}")
+    return 0
+
+
+def install() -> int:
+    path = settings_path()
+    data = load_jsonc(path) if path.exists() else {}
+    if data.get("statusLine") == STATUS_LINE:
+        print(f"already set in {path}")
+        return 0
+    if path.exists():
+        backup = path.with_name(f"{path.name}.bak.{datetime.now():%Y%m%d%H%M%S}")
+        shutil.copy2(path, backup)
+        print(f"backup: {backup}")
+    data["statusLine"] = STATUS_LINE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"status line set in {path}")
+    return 0
+
+
+def check() -> int:
+    try:
+        return 0 if load_jsonc(settings_path()).get("statusLine", {}).get("command") == COMMAND else 1
+    except (OSError, ValueError, AttributeError):
+        return 1
+
+
 # ---------- command line ------------------------------------------------------------------------------
 
 
@@ -441,8 +517,21 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description="orbit's Claude Code status line")
     ap.add_argument("--theme", help="theme to use instead of the one in the conf file")
     ap.add_argument("--demo", choices=["normal", "warning"], help="render sample numbers")
+    ap.add_argument("--list", action="store_true", help="show every theme with sample numbers")
+    ap.add_argument("--set", metavar="THEME", help="save the theme to use (name or 1-5)")
+    ap.add_argument("--install", action="store_true", help="make this script Claude Code's status line")
+    ap.add_argument("--check", action="store_true", help="exit 0 if Claude Code uses this status line")
     args = ap.parse_args(argv)
     conf = load_conf(conf_path())
+    if args.list:
+        list_themes(conf)
+        return 0
+    if args.set:
+        return set_theme(args.set)
+    if args.install:
+        return install()
+    if args.check:
+        return check()
     theme = args.theme or conf["theme"]
     if args.demo:
         s = demo_stats(args.demo)

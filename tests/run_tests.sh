@@ -220,6 +220,34 @@ out="$(sl --theme nope --demo normal 2>&1 | plain)"; rc=$?
 expect_eq "unknown theme exits 0" "0" "$rc"
 expect_has "unknown theme falls back to gruvbox" "week 41%" "$out"
 
+section "Claude status line: pick and install"
+SLH="$(mktemp -d)"; mkdir -p "$SLH/.config/orbit" "$SLH/.claude"
+printf 'currency=S$\n' >"$SLH/.config/orbit/claude-statusline.conf"
+out="$(sl --list | plain)"
+expect_has "--list numbers the first theme" "1) gruvbox" "$out"
+expect_has "--list numbers the last theme" "5) gauge" "$out"
+expect_has "--list shows a preview" "Opus 5.5" "$out"
+sl --set 3 >/dev/null
+expect_has "--set by number saves the theme" "theme=pills" "$(cat "$SLH/.config/orbit/claude-statusline.conf")"
+expect_has "--set keeps other settings" "currency=S\$" "$(cat "$SLH/.config/orbit/claude-statusline.conf")"
+sl --set table >/dev/null
+expect_has "--set by name saves the theme" "theme=table" "$(cat "$SLH/.config/orbit/claude-statusline.conf")"
+sl --set nope >/dev/null 2>&1; rc=$?
+expect_eq "--set rejects an unknown theme" "2" "$rc"
+sl --check >/dev/null 2>&1; rc=$?
+expect_eq "--check fails before install" "1" "$rc"
+printf '{\n  // my settings\n  "model": "opus",\n  "statusLine": {"type": "command", "command": "other"}\n}\n' >"$SLH/.claude/settings.json"
+sl --install >/dev/null
+settings="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["model"], d["statusLine"]["command"])' "$SLH/.claude/settings.json" 2>&1)"
+expect_eq "--install sets orbit's command and keeps other settings" "opus python3 ~/orbit/claude/statusline.py" "$settings"
+expect_eq "--install backs up settings.json first" "1" "$(find "$SLH/.claude" -name 'settings.json.bak.*' | wc -l | tr -d ' ')"
+out="$(sl --install)"
+expect_has "--install again says it's already set" "already set" "$out"
+expect_eq "--install again makes no new backup" "1" "$(find "$SLH/.claude" -name 'settings.json.bak.*' | wc -l | tr -d ' ')"
+check "--check passes after install" sl --check
+SLH="$(mktemp -d)"; sl --install >/dev/null
+check "--install creates settings.json when missing" test -f "$SLH/.claude/settings.json"
+
 # ---------------------------------------------------------------------------------
 printf '\n%d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIPPED"
 ((FAIL == 0))
