@@ -187,8 +187,14 @@ cmd_set() {
 
 cmd_remove() {
   local -a entries=()
-  local dir; dir="$(resolve_dir "${1:-}")" || exit 1
-  local i found=""
+  local dir="${1:-}" i gone=0
+  # A rule's folder may have been deleted since; allow removing it by its exact path.
+  dir="${dir/#\~/$HOME}"; dir="${dir%/}"
+  if [[ -n "$dir" && ! -d "$dir" ]]; then
+    for i in "${!RULE_PATH[@]}"; do [[ "${RULE_PATH[$i]}" == "$dir" ]] && gone=1; done
+  fi
+  ((gone)) || { dir="$(resolve_dir "${1:-}")" || exit 1; }
+  local found=""
   for i in "${!RULE_PATH[@]}"; do [[ "${RULE_PATH[$i]}" == "$dir" ]] && found="${RULE_LABEL[$i]}"; done
   if [[ -z "$found" ]]; then
     effective "$dir"

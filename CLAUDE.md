@@ -17,8 +17,9 @@ whoever edits the repo.
 ```
 install.sh                         the installer (all logic lives here)
 zsh/zshrc                          linked to ~/.zshrc; aliases, gclone/gwho/gaccounts, ssh-agent,
-                                   the `orbit` command (`orbit`, `orbit --reload`, `orbit account`, `orbit --help`)
+                                   the `orbit` command (`orbit`, `orbit --reload`, `orbit account`, `orbit doctor`, `orbit --help`)
 bin/orbit-account                  folder → git account rules (includeIf); used by `orbit account` and install.sh
+bin/orbit-doctor                   `orbit doctor`: read-only checks; ✗ = broken (exit 1), ! = warning, each with a fix
 posh/orbit.omp.json                oh-my-posh theme, linked to ~/.config/posh/orbit.omp.json
 windows/install_nerd_font.ps1      per-user font install on Windows (no admin)
 windows/configure_windows_apps.py  edits Windows Terminal + VS Code settings.json (JSONC-safe)
@@ -74,6 +75,7 @@ git → git_accounts → zsh → nerd_font → oh_my_posh → vscode → windows
 4. Update the README tables: "What you get", "Options" (the `COMPONENTS` key
    list), and any troubleshooting row that says "pick N".
 5. Add it to `CHANGELOG.md`.
+6. If it can break silently, add a check to `bin/orbit-doctor`.
 
 Menu numbers are derived from position, so **reordering changes the numbers
 users type**. Grep the README for `pick` and fix every reference.
@@ -105,6 +107,12 @@ users type**. Grep the README for `pick` and fix every reference.
   `[[ "$WIN_OK" == 1 ]]`, so `SKIP_WINDOWS=1` and non-WSL Linux still work.
 - **VS Code is installed on Windows, never inside WSL** (Microsoft's
   guidance). Find it with `find_vscode`; don't hard-code paths elsewhere.
+- **No `cmd | grep -q` under `pipefail`.** `grep -q` exits at the first
+  match, the writer can die of SIGPIPE, and the pipeline then counts as
+  failed at random. Use `grep -q PATTERN <<<"$(cmd)"` instead.
+- **Doctor checks.** When a component adds something that can silently break
+  (a link, a key, a config entry), add a check with a `fix` line to
+  `bin/orbit-doctor`.
 - **The repo lives in `~/orbit`.** If started from `/mnt/*`, `resolve_repo_dir`
   copies the repo to `~/orbit` and re-executes from there. Don't add code that
   links config into `/mnt/c`.

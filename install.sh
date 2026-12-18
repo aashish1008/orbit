@@ -1003,6 +1003,7 @@ main() {
   printf '  %s\n' "${STEP_RESULTS[@]}"
   printf '\n%sDone.%s\n' "$c_green" "$c_reset"
   printf '  %sRe-run ./install.sh any time to add the things you skipped.%s\n' "$c_gray" "$c_reset"
+  printf '  %sCheck the setup any time with:%s orbit doctor\n' "$c_gray" "$c_reset"
   reload_shell
 }
 
