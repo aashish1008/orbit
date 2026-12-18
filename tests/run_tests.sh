@@ -149,6 +149,53 @@ HOME="$H" PATH="$STUB:/usr/bin:/bin" TTY_IN="$ANS" INSTALL_SH_NO_MAIN=1 ORBIT_DI
 expect_eq "re-running setup keeps orbit account rules" "pat@personal.test" "$(email_in "$H/Office Stuff/mine/r3")"
 expect_eq "re-running setup keeps extra folders" "pat@work.test" "$(email_in "$H/Office Stuff/r4")"
 
+section "Claude status line"
+SLH="$(mktemp -d)"; mkdir -p "$SLH/.config/orbit" "$SLH/feat-x-repo" "$SLH/plain"
+git -C "$SLH/feat-x-repo" init -q -b feat-x
+git -C "$SLH/feat-x-repo" -c user.name=T -c user.email=t@t.test commit -q --allow-empty -m init
+NOW="$(date +%s)"
+sl_input() {  # sl_input <dir> <transcript>: the fixture with placeholders filled in
+  sed -e "s|__DIR__|$1|g" -e "s|__TRANSCRIPT__|$2|" -e "s|__FIVE_RESET__|$((NOW + 8010))|" \
+      -e "s|__WEEK_RESET__|$((NOW + 300000))|" tests/fixtures/statusline_input.json
+}
+plain() { sed -e $'s/\e\\[[0-9;]*m//g'; }
+sl() { HOME="$SLH" XDG_CONFIG_HOME="$SLH/.config" python3 claude/statusline.py "$@"; }
+TR="$REPO/tests/fixtures/statusline_transcript.jsonl"
+out="$(sl_input "$SLH/feat-x-repo" "$TR" | sl 2>&1 | plain)"
+expect_has "status line shows the model" "Opus 5.5" "$out"
+expect_has "status line shows the folder" "feat-x-repo" "$out"
+expect_has "status line shows the branch" "feat-x" "$out"
+expect_has "status line shows the context" "18% (36k/200k)" "$out"
+expect_has "transcript totals count each message once (in)" "in 2.0k" "$out"
+expect_has "transcript totals count each message once (out)" "out 250" "$out"
+expect_has "status line shows the cost" "\$3.42" "$out"
+expect_has "status line shows the 5-hour limit" "5h 23%" "$out"
+expect_has "status line shows time to the 5-hour reset" "2h13m" "$out"
+expect_has "status line shows the weekly limit" "week 41%" "$out"
+touch "$SLH/feat-x-repo/new.txt"; git -C "$SLH/feat-x-repo" add new.txt
+out="$(sl_input "$SLH/feat-x-repo" "$TR" | sl 2>&1 | plain)"
+expect_has "status line marks a dirty branch" "feat-x*" "$out"
+printf 'currency=S$\nusd_rate=1.35\n' >"$SLH/.config/orbit/claude-statusline.conf"
+out="$(sl_input "$SLH/feat-x-repo" "$TR" | sl 2>&1 | plain)"
+expect_has "status line converts the cost with the conf rate" "S\$4.62" "$out"
+rm "$SLH/.config/orbit/claude-statusline.conf"
+out="$(printf '{"model":{"display_name":"Opus 5.5"}}' | sl 2>&1 | plain)"; rc=$?
+expect_eq "minimal input exits 0" "0" "$rc"
+expect_has "minimal input still shows the model" "Opus 5.5" "$out"
+expect_fails "minimal input prints no None" grep -q None <<<"$out"
+out="$(sl_input "$SLH/feat-x-repo" "$TR" | python3 -c 'import json,sys; d=json.load(sys.stdin); d.pop("rate_limits"); print(json.dumps(d))' | sl 2>&1 | plain)"
+expect_fails "no rate_limits hides the 5-hour part" grep -q '5h' <<<"$out"
+expect_fails "no rate_limits hides the weekly part" grep -q 'week' <<<"$out"
+out="$(sl_input "$SLH/feat-x-repo" "$SLH/missing.jsonl" | sl 2>&1 | plain)"
+expect_fails "missing transcript hides token totals" grep -q 'in [0-9]' <<<"$out"
+out="$(sl_input "$SLH/plain" "$TR" | sl 2>&1 | plain)"
+expect_fails "folder without git shows no branch" grep -q $'\ue725' <<<"$out"
+out="$(printf 'not json' | sl 2>&1)"; rc=$?
+expect_eq "garbage input exits 0" "0" "$rc"
+expect_eq "garbage input prints Claude" "Claude" "$out"
+out="$(sl --demo warning 2>&1)"
+expect_has "demo warning shows 91% in red" $'\e[38;2;251;73;52m91%' "$out"
+
 # ---------------------------------------------------------------------------------
 printf '\n%d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIPPED"
 ((FAIL == 0))
