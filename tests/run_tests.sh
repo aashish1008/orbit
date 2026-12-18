@@ -116,7 +116,7 @@ expect_eq "gclone elsewhere leaves the URL alone" "git@github.com:acme/app.git" 
 
 section "orbit command (zsh)"
 out="$(HOME="$H" zsh -ic 'orbit --help' 2>&1)"
-for w in --reload account doctor; do expect_has "orbit --help lists $w" "$w" "$out"; done
+for w in --reload account doctor claude-theme; do expect_has "orbit --help lists $w" "$w" "$out"; done
 expect_fails "unknown orbit option fails" env HOME="$H" zsh -ic 'orbit --nope'
 out="$(HOME="$H" zsh -fic "alias orbit='cd ~/orbit'; source \$HOME/.zshrc; whence -w orbit" 2>&1)"
 expect_has "re-sourcing replaces the old orbit alias" "orbit: function" "$out"
@@ -247,6 +247,44 @@ expect_eq "--install again makes no new backup" "1" "$(find "$SLH/.claude" -name
 check "--check passes after install" sl --check
 SLH="$(mktemp -d)"; sl --install >/dev/null
 check "--install creates settings.json when missing" test -f "$SLH/.claude/settings.json"
+
+section "Claude status line: installer, orbit claude-theme, doctor"
+CSTUB="$(mktemp -d)"; printf '#!/bin/sh\nexit 0\n' >"$CSTUB/claude"; chmod +x "$CSTUB/claude"
+H="$(new_home)"; cp zsh/zshrc "$H/.zshrc"
+inst() {  # inst <env assignments…>: choose_claude_theme + install_claude_statusline in $H
+  env HOME="$H" XDG_CONFIG_HOME="$H/.config" PATH="$CSTUB:$PATH" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" "$@" \
+    bash -c 'source ./install.sh; choose_claude_theme; install_claude_statusline'
+}
+conf_theme() { grep '^theme=' "$H/.config/orbit/claude-statusline.conf" 2>/dev/null; }
+inst CLAUDE_THEME=gauge >/dev/null 2>&1; rc=$?
+expect_eq "installer step succeeds" "0" "$rc"
+expect_eq "CLAUDE_THEME picks the theme" "theme=gauge" "$(conf_theme)"
+check "installer sets the status line in Claude Code" env HOME="$H" python3 claude/statusline.py --check
+printf '%s\n' 9 2 >"$ANS"
+out="$(inst TTY_IN="$ANS" 2>&1)"
+expect_eq "menu answer picks the theme (after a wrong number)" "theme=boxed" "$(conf_theme)"
+expect_has "menu shows the previews" "5) gauge" "$(plain <<<"$out")"
+expect_has "menu rejects a number out of range" "isn't one of 1-5" "$(plain <<<"$out")"
+inst YES=1 >/dev/null 2>&1
+expect_eq "unattended re-run keeps the chosen theme" "theme=boxed" "$(conf_theme)"
+H2="$(new_home)"; env HOME="$H2" XDG_CONFIG_HOME="$H2/.config" PATH="$CSTUB:$PATH" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" YES=1 \
+  bash -c 'source ./install.sh; choose_claude_theme; install_claude_statusline' >/dev/null 2>&1
+expect_eq "unattended first install uses gruvbox" "theme=gruvbox" "$(grep '^theme=' "$H2/.config/orbit/claude-statusline.conf")"
+out="$(env HOME="$H" PATH="/usr/bin:/bin" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" CLAUDE_THEME=1 \
+  bash -c 'source ./install.sh; choose_claude_theme; install_claude_statusline' 2>&1)"; rc=$?
+expect_eq "installer step fails without Claude Code" "1" "$rc"
+expect_has "and says what to pick" "pick" "$(plain <<<"$out")"
+env HOME="$H" XDG_CONFIG_HOME="$H/.config" zsh -ic 'orbit claude-theme 4' >/dev/null 2>&1
+expect_eq "orbit claude-theme N switches the theme" "theme=table" "$(conf_theme)"
+printf '%s\n' x 3 >"$ANS"
+env HOME="$H" XDG_CONFIG_HOME="$H/.config" zsh -ic 'orbit claude-theme' <"$ANS" >/dev/null 2>&1
+expect_eq "orbit claude-theme asks and switches" "theme=pills" "$(conf_theme)"
+H3="$(new_home)"
+out="$(cd "$H3" && HOME="$H3" PATH="$CSTUB:$PATH" bash "$REPO/bin/orbit-doctor" --offline 2>&1 | plain)"
+expect_has "doctor warns when the status line isn't set" "Claude status line isn't orbit's" "$out"
+expect_has "doctor gives the fix" "orbit claude-theme" "$out"
+out="$(cd "$H" && HOME="$H" XDG_CONFIG_HOME="$H/.config" PATH="$CSTUB:$PATH" bash "$REPO/bin/orbit-doctor" --offline 2>&1 | plain)"
+expect_has "doctor shows the theme in use" "Claude status line: pills" "$out"
 
 # ---------------------------------------------------------------------------------
 printf '\n%d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIPPED"

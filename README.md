@@ -23,6 +23,7 @@
 - [After installing](#after-installing)
 - [Git accounts (SSH)](#git-accounts-ssh)
 - [Claude skills](#claude-skills)
+- [Claude status line](#claude-status-line)
 - [Everyday use](#everyday-use)
 - [Customising](#customising)
 - [Options](#options)
@@ -50,6 +51,7 @@
 | 10 | **herdr** | Terminal multiplexer for running AI coding agents |
 | 11 | **Claude Code** | Anthropic's coding agent for the terminal |
 | 12 | **Claude skills** | Skill packs for Claude Code: [superpowers](https://github.com/obra/superpowers) and [Matt Pocock's skills](https://github.com/mattpocock/skills). You see every skill grouped by category, then pick the packs |
+| 13 | **Claude status line** | Five designs for the bar under Claude Code's input: model, folder, branch, context used, tokens, cost, and your 5-hour and weekly limits. You see all five, then pick one |
 
 Items install in this order, each after the things it needs. You can install everything or pick only some.
 
@@ -134,8 +136,9 @@ Extract the zip and double-click **`Install-Orbit.cmd`**. It copies orbit into `
    - Go back to the terminal and press **Enter**. orbit tests the login and confirms it works.
    - For Azure DevOps, go to **User settings → SSH public keys → New Key**.
 5. **Claude skills** (if picked): a list of every skill, grouped by category (AI engineering, planning, system design, git, testing, productivity), then which packs to install: `1 2`, `all` or `none`.
-6. **Progress:** big downloads show a progress bar, and slow steps show a spinner with a timer.
-7. **Summary:** ✓ installed, ✗ failed, – not selected.
+6. **Claude status line** (if picked): the five designs with sample numbers, then `Which one? (1-5)`.
+7. **Progress:** big downloads show a progress bar, and slow steps show a spinner with a timer.
+8. **Summary:** ✓ installed, ✗ failed, – not selected.
 
 ---
 
@@ -247,6 +250,35 @@ Skills load in the next `claude` session. Install without questions with `SKILL_
 
 ---
 
+## Claude status line
+
+The status line is the bar under Claude Code's input. orbit has five designs, all in the Gruvbox colours:
+
+| # | Name | Looks like |
+|---|---|---|
+| 1 | `gruvbox` | two lines: model, folder, branch, context bar; then tokens, cost, 5-hour and weekly limits with reset times |
+| 2 | `boxed` | a three-line card drawn with box lines |
+| 3 | `pills` | one line of rounded, coloured pills |
+| 4 | `table` | labels (MODEL, REPO, BRANCH, CONTEXT, …) above the values |
+| 5 | `gauge` | two lines of bars whose blocks turn green → yellow → red as they fill |
+
+Percentages turn yellow from 50% and red from 80%, so you see when the context or a limit runs low.
+
+```bash
+orbit claude-theme      # show all five with sample numbers and pick one
+orbit claude-theme 5    # switch straight to gauge (a number or a name)
+```
+
+- The 5-hour and weekly limits show only on Claude Pro, Max and Ultra plans. With an API key they are left out.
+- The cost is Claude Code's estimate at list prices, in US dollars. To show another currency, set it in `~/.config/orbit/claude-statusline.conf`:
+  ```ini
+  currency=€
+  usd_rate=0.92
+  ```
+- orbit sets `statusLine` in `~/.claude/settings.json` and keeps your other settings. The old file is saved as `settings.json.bak.<timestamp>` first.
+
+---
+
 ## Everyday use
 
 | Task | Command |
@@ -260,6 +292,7 @@ Skills load in the next `claude` session. Install without questions with `SKILL_
 | Git shortcuts | `gs` status, `ga` add, `gc` commit, `gp` push, `gl` pull, `gd` diff, `glog` history |
 | Reload the shell (after an install or `git pull`) | `orbit --reload` |
 | Check the whole setup (shell, prompt, font, git accounts, SSH logins, folder rules) | `orbit doctor` (`--offline` skips the SSH tests) |
+| Change the Claude Code status line design | `orbit claude-theme` |
 | Go to orbit | `orbit` |
 | Add something you skipped | `cd ~/orbit && ./install.sh`, then pick its number |
 
@@ -284,8 +317,9 @@ Set these before `./install.sh`, e.g. `YES=1 ./install.sh`:
 | Variable | Effect |
 |---|---|
 | `YES=1` | install everything without asking |
-| `COMPONENTS="git,zsh,miniconda"` | install only these, without asking (`git git_accounts zsh nerd_font oh_my_posh vscode windows_apps miniconda zoxide herdr claude_code claude_skills`) |
+| `COMPONENTS="git,zsh,miniconda"` | install only these, without asking (`git git_accounts zsh nerd_font oh_my_posh vscode windows_apps miniconda zoxide herdr claude_code claude_skills claude_statusline`) |
 | `SKILL_PACKS="superpowers,mattpocock"` | Claude skill packs to install without asking (`none` for no packs). With `YES=1` or `COMPONENTS`, both packs are installed unless this is set |
+| `CLAUDE_THEME=gauge` | Claude status line design without asking (`1`-`5` or a name). Unattended installs keep the design you already chose, or use `gruvbox` |
 | `SKIP_WINDOWS=1` | Linux only: no Windows font, VS Code or terminal changes |
 | `SKIP_TERMINAL_THEME=1` | set the font in Windows Terminal but keep your colours |
 | `NERD_FONT`, `NERD_FONT_FACE` | use another Nerd Font |
@@ -311,6 +345,8 @@ Set these before `./install.sh`, e.g. `YES=1 ./install.sh`:
 | Commits show the wrong email | run `orbit account` in the repo; fix it with `orbit account <label>` (see [Repos outside the account folders](#repos-outside-the-account-folders)) |
 | Claude skills ✗ with "Claude Code isn't installed" | re-run `./install.sh` and pick `11 12` |
 | Claude skills don't show up in Claude | start a new `claude` session; check with `claude plugin list` |
+| Claude status line ✗ with "Claude Code isn't installed" | re-run `./install.sh` and pick `11 13` |
+| No 5-hour or weekly numbers in the status line | they show only on Pro, Max and Ultra plans, after Claude's first reply |
 | herdr panes still show the old prompt | herdr keeps its panes running, so they started before the install: type `orbit --reload` in each pane, or open a new pane |
 | `claude`, `herdr` or `z` not found | open a new terminal or run `orbit --reload` |
 | A step seems stuck | big downloads (font, Miniconda) can take a few minutes; the progress bar or spinner shows it's working |
@@ -358,6 +394,7 @@ bin/orbit-account                  `orbit account`: which git account each folde
 bin/orbit-doctor                   `orbit doctor`: read-only health check with fixes
 tests/run_tests.sh                 test suite (also runs on GitHub for every push)
 claude/skills_catalog.txt          Claude skills offered, by category and pack
+claude/statusline.py               the Claude Code status line (5 designs)
 posh/orbit.omp.json                oh-my-posh theme
 windows/install_from_windows.ps1   copies orbit into WSL and runs install.sh
 windows/install_nerd_font.ps1      per-user font install on Windows

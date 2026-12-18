@@ -21,8 +21,10 @@
 #   YES=1                             install everything without asking
 #   COMPONENTS="zsh,git,miniconda"    install only these, without asking
 #                                     (zsh git git_accounts oh_my_posh nerd_font miniconda
-#                                      zoxide herdr claude_code claude_skills vscode windows_apps)
+#                                      zoxide herdr claude_code claude_skills claude_statusline
+#                                      vscode windows_apps)
 #   SKILL_PACKS="superpowers,mattpocock"  Claude skill packs to install without asking (or "none")
+#   CLAUDE_THEME=gauge                Claude status line theme without asking (1-5 or a name)
 #   SKIP_WINDOWS=1                    skip all Windows-side steps (fonts, VS Code, terminal)
 #   SKIP_TERMINAL_THEME=1             set the font in Windows Terminal but leave its colours alone
 #   ORBIT_REPO=<git url>           repo to clone when run via curl
@@ -726,6 +728,61 @@ install_claude_skills() {
   log_info "start a new 'claude' session to load them; list them with: claude plugin list"
 }
 
+# ---------- 9c. Claude status line (themes) -------------------------------------
+# claude/statusline.py draws Claude Code's bottom bar; the theme is kept in
+# ~/.config/orbit/claude-statusline.conf, so switching later doesn't touch settings.json.
+STATUSLINE_THEMES=(gruvbox boxed pills table gauge)
+CLAUDE_THEME_SELECTED=""
+
+statusline() { python3 "$ORBIT_DIR/claude/statusline.py" "$@"; }
+
+# Ask which theme (early, so the install runs unattended). CLAUDE_THEME answers it.
+# Unattended with no answer: keep the theme already chosen, else gruvbox.
+choose_claude_theme() {
+  local n=${#STATUSLINE_THEMES[@]} ans t
+  CLAUDE_THEME_SELECTED=""
+  if [[ -n "${CLAUDE_THEME:-}" ]]; then
+    for t in "${STATUSLINE_THEMES[@]}"; do [[ "$CLAUDE_THEME" == "$t" ]] && CLAUDE_THEME_SELECTED="$t"; done
+    [[ "$CLAUDE_THEME" =~ ^[0-9]+$ ]] && ((CLAUDE_THEME >= 1 && CLAUDE_THEME <= n)) \
+      && CLAUDE_THEME_SELECTED="${STATUSLINE_THEMES[$((CLAUDE_THEME - 1))]}"
+    [[ -n "$CLAUDE_THEME_SELECTED" ]] || log_warn "unknown CLAUDE_THEME '$CLAUDE_THEME' ignored"
+    return 0
+  fi
+  if [[ -n "${COMPONENTS:-}" || "${YES:-0}" == 1 ]] || ! { exec 4<"${TTY_IN:-/dev/tty}"; } 2>/dev/null; then
+    return 0
+  fi
+  printf '\n  %sClaude status line%s %s(the bar under Claude Code; sample numbers)%s\n\n' "$c_yellow" "$c_reset" "$c_gray" "$c_reset"
+  statusline --list
+  while true; do
+    printf '%s' "  Which one? (1-$n): "
+    read -r -u 4 ans || break
+    ans="${ans//[[:space:]]/}"
+    if [[ "$ans" =~ ^[0-9]+$ ]] && ((ans >= 1 && ans <= n)); then
+      CLAUDE_THEME_SELECTED="${STATUSLINE_THEMES[$((ans - 1))]}"; break
+    fi
+    log_err "'$ans' isn't one of 1-$n"
+  done
+  exec 4<&-
+}
+
+install_claude_statusline() {
+  if ! have claude; then
+    log_err "Claude Code isn't installed yet"
+    log_info "re-run ./install.sh and pick $(component_number claude_code) $(component_number claude_statusline)"
+    return 1
+  fi
+  local conf="${XDG_CONFIG_HOME:-$HOME/.config}/orbit/claude-statusline.conf" theme="$CLAUDE_THEME_SELECTED"
+  if [[ -z "$theme" ]]; then
+    theme="$(sed -n 's/^theme=//p' "$conf" 2>/dev/null | head -1)"
+    [[ -n "$theme" ]] || theme=gruvbox
+  fi
+  statusline --set "$theme" >/dev/null || return 1
+  statusline --install | while IFS= read -r line; do log_info "$line"; done
+  statusline --check || { log_err "could not set the status line in ~/.claude/settings.json"; return 1; }
+  log_ok "Claude status line: $theme (switch any time: orbit claude-theme)"
+  log_info "costs show in \$; for another currency set currency= and usd_rate= in $conf"
+}
+
 # ---------- 10. VS Code (Windows) ----------------------------------------------
 # Print the path of the Windows VS Code CLI (usable from WSL), or nothing if not installed.
 find_vscode() {
@@ -819,13 +876,14 @@ configure_windows_apps() {
 # Order matters: each item comes after the things it needs.
 #   git -> git_accounts (needs git; asks its questions early so the rest runs unattended)
 #   nerd_font -> oh_my_posh (icons) ; nerd_font + vscode -> windows_apps (sets both to the font)
-#   claude_code -> claude_skills (skills are Claude Code plugins)
-COMPONENT_KEYS=(git git_accounts zsh nerd_font oh_my_posh vscode windows_apps miniconda zoxide herdr claude_code claude_skills)
+#   claude_code -> claude_skills, claude_statusline (both change Claude Code)
+COMPONENT_KEYS=(git git_accounts zsh nerd_font oh_my_posh vscode windows_apps miniconda zoxide herdr claude_code claude_skills claude_statusline)
 declare -A COMPONENT_NAME=(
   [zsh]="zsh"                 [git]="Git"                  [git_accounts]="Git accounts (SSH)"
   [oh_my_posh]="oh-my-posh"   [nerd_font]="Nerd Font"      [miniconda]="Miniconda"
   [zoxide]="zoxide"           [herdr]="herdr"              [claude_code]="Claude Code"
   [vscode]="VS Code"          [windows_apps]="Terminal look"  [claude_skills]="Claude skills"
+  [claude_statusline]="Claude status line"
 )
 declare -A COMPONENT_DESC=(
   [zsh]="Zsh as your default shell, with autosuggestions and syntax highlighting"
@@ -838,6 +896,7 @@ declare -A COMPONENT_DESC=(
   [herdr]="Terminal multiplexer for running AI coding agents"
   [claude_code]="Anthropic's coding agent for the terminal"
   [claude_skills]="Skill packs for Claude Code: superpowers, Matt Pocock (you pick)"
+  [claude_statusline]="5 designs for Claude Code's bottom bar: model, context, cost, limits (you pick)"
   [vscode]="VS Code on Windows + WSL, Python and Jupyter extensions"
   [windows_apps]="Set Windows Terminal + VS Code to the Nerd Font and Gruvbox colours"
 )
@@ -847,6 +906,7 @@ declare -A COMPONENT_FN=(
   [zoxide]=install_zoxide           [herdr]=install_herdr            [claude_code]=install_claude_code
   [vscode]=install_vscode           [windows_apps]=configure_windows_apps
   [claude_skills]=install_claude_skills
+  [claude_statusline]=install_claude_statusline
 )
 declare -A COMPONENT_WINDOWS_ONLY=([vscode]=1 [windows_apps]=1)
 declare -A SELECTED=()
@@ -967,6 +1027,8 @@ choose_components() {
             && log_warn "'Terminal look' points the terminal at the Nerd Font; add $nf unless it's already installed"
           [[ -n "${SELECTED[claude_skills]:-}" && -z "${SELECTED[claude_code]:-}" ]] && ! have claude \
             && log_warn "Claude skills need Claude Code; add $(component_number claude_code)"
+          [[ -n "${SELECTED[claude_statusline]:-}" && -z "${SELECTED[claude_code]:-}" ]] && ! have claude \
+            && log_warn "the Claude status line needs Claude Code; add $(component_number claude_code)"
           printf '%s' "  Install these? [Y/n]: "; read -r -u 4 ans || break
           [[ "$ans" =~ ^[Nn] ]] && continue
           break
@@ -986,6 +1048,7 @@ main() {
   check_vscode_first
   choose_components
   [[ -n "${SELECTED[claude_skills]:-}" ]] && choose_skill_packs
+  [[ -n "${SELECTED[claude_statusline]:-}" ]] && choose_claude_theme
   printf '\n%s\n' "${c_yellow}Setting up from $ORBIT_DIR (WSL: $IS_WSL, Windows steps: $WIN_OK)${c_reset}"
   sudo -v || { log_err "sudo is required"; exit 1; }
 
