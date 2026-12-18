@@ -51,16 +51,100 @@ log_err()  { printf '    %s✗%s %s\n' "$c_red" "$c_reset" "$*"; }
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
+# ---------- quit (q / Ctrl+Q) and skip (s) at any question ------------------------
 declare -a STEP_RESULTS=()
+declare -a STEPS_TODO=()      # names of the steps still to run, in order (for the quit summary)
+declare -A SKIPPED=()         # component keys skipped from their own question
+ORBIT_SKIP=0                  # set by read_answer when the user typed s
+ANSWER_CAN_SKIP=0             # 1 where s means "skip this item"
+INSTALL_STARTED=0
+TTY_SAVED=""
+
+# Switch off the terminal's XON/XOFF while orbit runs, so Ctrl+Q reaches it
+# (otherwise the terminal swallows it as "resume output"). Restored on exit.
+term_setup() {
+  trap 'quit_installer "Stopped (Ctrl+C)." 130' INT
+  [[ -z "${TTY_IN:-}" && -t 0 ]] || return 0
+  TTY_SAVED="$(stty -g 2>/dev/null)" || return 0
+  stty -ixon 2>/dev/null || true
+  trap 'stty "$TTY_SAVED" 2>/dev/null || true' EXIT
+}
+
+# Stop now. Prints what was done, the step that was stopped and what never started.
+# shellcheck disable=SC2120  # the trap in term_setup passes a message and exit code
+quit_installer() {
+  local msg="${1:-Stopped.}" code="${2:-0}" n
+  trap - INT
+  printf '\n'
+  if [[ "$INSTALL_STARTED" != 1 && ${#STEP_RESULTS[@]} -eq 0 ]]; then
+    printf '  Nothing installed. Bye!\n'; exit "$code"
+  fi
+  printf '  %s%s%s\n\n%sSummary%s\n' "$c_yellow" "$msg" "$c_reset" "$c_blue" "$c_reset"
+  ((${#STEP_RESULTS[@]})) && printf '  %s\n' "${STEP_RESULTS[@]}"
+  for n in "${!STEPS_TODO[@]}"; do
+    if ((n == 0)) && [[ -n "${CURRENT_STEP:-}" ]]; then
+      printf '  %s– %s (stopped)%s\n' "$c_gray" "${STEPS_TODO[$n]}" "$c_reset"
+    else
+      printf '  %s– %s (not started)%s\n' "$c_gray" "${STEPS_TODO[$n]}" "$c_reset"
+    fi
+  done
+  printf '\n  %sRe-run ./install.sh any time to finish.%s\n' "$c_gray" "$c_reset"
+  exit "$code"
+}
+
+# read_answer VAR FD: one answer from fd FD (the terminal, or TTY_IN in tests).
+# q, quit or Ctrl+Q quits; s or skip returns 2 where ANSWER_CAN_SKIP=1.
+# Returns 1 when there is nothing more to read.
+read_answer() {
+  local __var="$1" __fd="${2:-4}" __line="" __ch __junk
+  if [[ -t "$__fd" ]]; then
+    # Key by key, so Ctrl+Q acts at once; echo what is typed, handle backspace.
+    while IFS= read -rsn1 -u "$__fd" __ch; do
+      case "$__ch" in
+        "") break ;;                                  # Enter
+        $'\x11') quit_installer ;;                    # Ctrl+Q
+        $'\x7f'|$'\b') [[ -n "$__line" ]] && { __line="${__line%?}"; printf '\b \b'; } ;;
+        $'\e')                                       # arrow keys etc.: ESC [ … letter; ignore
+          read -rsn1 -t 0.05 -u "$__fd" __junk || continue
+          if [[ "$__junk" == "[" || "$__junk" == O ]]; then
+            while read -rsn1 -t 0.05 -u "$__fd" __junk; do [[ "$__junk" == [[:alpha:]~] ]] && break; done
+          fi ;;
+        [[:cntrl:]]) ;;
+        *) __line+="$__ch"; printf '%s' "$__ch" ;;
+      esac
+    done || { printf '\n'; return 1; }
+    printf '\n'
+  else
+    IFS= read -r -u "$__fd" __line || return 1
+    [[ "$__line" == *$'\x11'* ]] && quit_installer
+  fi
+  local __t="${__line//[[:space:]]/}"
+  [[ "${__t,,}" == q || "${__t,,}" == quit ]] && quit_installer
+  if [[ "$ANSWER_CAN_SKIP" == 1 && ( "${__t,,}" == s || "${__t,,}" == skip ) ]]; then
+    ORBIT_SKIP=1; printf -v "$__var" '%s' ""; return 2
+  fi
+  printf -v "$__var" '%s' "$__line"
+}
+
 run_step() {
-  local name="$1"; shift
+  local name="$1" rc; shift
+  CURRENT_STEP="$name"; INSTALL_STARTED=1; ORBIT_SKIP=0
   log_step "$name"
-  if "$@"; then
+  ANSWER_CAN_SKIP=1
+  "$@"; rc=$?
+  ANSWER_CAN_SKIP=0
+  if ((rc == 0)); then
     STEP_RESULTS+=("${c_green}✓${c_reset} $name")
+  elif [[ "$ORBIT_SKIP" == 1 ]]; then
+    log_info "skipped $name"
+    STEP_RESULTS+=("${c_gray}– $name (skipped)${c_reset}")
   else
     log_err "$name failed (continuing with the rest)"
     STEP_RESULTS+=("${c_red}✗${c_reset} $name")
   fi
+  ORBIT_SKIP=0; CURRENT_STEP=""
+  ((${#STEPS_TODO[@]})) && STEPS_TODO=("${STEPS_TODO[@]:1}")
+  return 0
 }
 
 # ---------- bootstrap: make sure we are running from the repo ------------------
@@ -266,10 +350,10 @@ ask() {
   local __var="$1" __prompt="$2" __def="${3:-}" __check="${4:-}" __ans
   while true; do
     if [[ -n "$__def" ]]; then
-      printf '    %s [%s]: ' "$__prompt" "$__def"; read -r -u 3 __ans || return 1
+      printf '    %s [%s]: ' "$__prompt" "$__def"; read_answer __ans 3 || return 1
       __ans="${__ans:-$__def}"
     else
-      printf '    %s: ' "$__prompt"; read -r -u 3 __ans || return 1
+      printf '    %s: ' "$__prompt"; read_answer __ans 3 || return 1
     fi
     __ans="${__ans#"${__ans%%[![:space:]]*}"}"; __ans="${__ans%"${__ans##*[![:space:]]}"}"
     if [[ -z "$__ans" ]]; then log_err "this is required"; continue; fi
@@ -278,8 +362,9 @@ ask() {
     return 0
   done
 }
-ask_yes_no() { local a; printf '    %s [y/N]: ' "$1"; read -r -u 3 a || return 1; [[ "$a" =~ ^[Yy] ]]; }
-pause_enter() { local a; printf '\n    %s>> %s%s' "$c_yellow" "$1" "$c_reset"; read -r -u 3 a || true; }
+# ask_yes_no returns 0 yes, 1 no, 2 skip (callers that care check ORBIT_SKIP)
+ask_yes_no() { local a; printf '    %s [y/N]: ' "$1"; read_answer a 3 || return; [[ "$a" =~ ^[Yy] ]]; }
+pause_enter() { local a; printf '\n    %s>> %s%s' "$c_yellow" "$1" "$c_reset"; read_answer a 3; [[ "$ORBIT_SKIP" != 1 ]]; }
 
 valid_count()    { [[ "$1" =~ ^[1-9]$ ]] || { log_err "enter a number from 1 to 9"; return 1; }; }
 valid_label()    { [[ "$1" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { log_err "use lowercase letters, digits, - or _ (e.g. personal, work)"; return 1; }; }
@@ -310,6 +395,7 @@ setup_git_accounts() {
       log_info "  $l  <$e>  $h  ${f:-(default)}"
     done <"$ACCOUNTS_FILE"
     if ! ask_yes_no "Set them up again?"; then
+      [[ "$ORBIT_SKIP" == 1 ]] && { exec 3<&-; return 1; }
       log_ok "keeping existing git accounts"; exec 3<&-; return 0
     fi
   fi
@@ -318,9 +404,11 @@ setup_git_accounts() {
   chmod 700 "$HOME/.ssh"
 
   local count
+  log_info "at any question: s skips git accounts, q or Ctrl+Q quits (nothing is written until the last question)"
   ask count "How many git accounts do you want to log in with (SSH)?" "" valid_count || return 1
   local use_pass=0
   ask_yes_no "Protect the SSH keys with a passphrase? (recommended; asked once per boot)" && use_pass=1
+  [[ "$ORBIT_SKIP" == 1 ]] && { exec 3<&-; return 1; }
 
   local -a rows=() extra_rules=()
   local -A seen_label=() seen_host=()
@@ -366,7 +454,7 @@ setup_git_accounts() {
       local extra
       while true; do
         printf '    Another folder for %s repos, e.g. on the Windows drive (blank to skip): ' "$label"
-        read -r -u 3 extra || break
+        read_answer extra 3 || { [[ "$ORBIT_SKIP" == 1 ]] && return 1; break; }
         extra="$(clean_path "$extra")"
         [[ -z "$extra" ]] && break
         valid_folder "$extra" || continue
@@ -482,7 +570,9 @@ setup_git_accounts() {
 
   # ---- add each public key to its provider and test it ----
   { exec 3<"$tty_in"; } 2>/dev/null || true
+  local skip_keys=0
   for row in "${rows[@]}"; do
+    ((skip_keys)) && break
     IFS='|' read -r label name email host alias folder key settings <<<"$row"
     printf '\n    %s[%s]%s add this public key to %s (%s):\n\n' "$c_yellow" "$label" "$c_reset" "$host" "$email"
     printf '    %s\n\n' "$(cat "$key.pub")"
@@ -498,7 +588,8 @@ setup_git_accounts() {
     fi
 
     while true; do
-      pause_enter "Press Enter once the key is added… "
+      pause_enter "Press Enter once the key is added… (s to skip adding keys) " || {
+        log_warn "skipped adding the keys; add them later and test with: ssh -T git@<host>"; skip_keys=1; break; }
       local out
       out="$(ssh -T -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 "git@$alias" 2>&1 <&3)"
       if grep -qiE "successfully authenticated|welcome to gitlab|authenticated via|shell access is not supported" <<<"$out"; then
@@ -654,6 +745,9 @@ show_skills_catalog() {
   printf '\n'
 }
 
+# The user typed s at an item's own question: drop it and show it as skipped.
+skip_component() { unset 'SELECTED[$1]'; SKIPPED[$1]=1; ORBIT_SKIP=0; log_info "skipping ${COMPONENT_NAME[$1]:-$1}"; }
+
 # Ask which packs to install (early, so the install runs unattended).
 # SKILL_PACKS="superpowers,mattpocock" (or "none") answers without asking.
 choose_skill_packs() {
@@ -679,10 +773,12 @@ choose_skill_packs() {
       "${SKILL_PACK_NAME[$k]}" "$(skill_count "$k")" "$c_gray" "${SKILL_PACK_HOME[$k]}" "$c_reset"
     i=$((i + 1))
   done
-  local ans tok ok
+  local ans tok ok rc
   while true; do
-    printf '%s' "  Install which skill packs? (numbers like 1 2, all, or none): "
-    read -r -u 4 ans || break
+    printf '%s' "  Install which skill packs? (numbers like 1 2, all, or none; s skip · q quit): "
+    ANSWER_CAN_SKIP=1; read_answer ans 4; rc=$?; ANSWER_CAN_SKIP=0
+    if ((rc == 2)); then skip_component claude_skills; SKILL_PACKS_SELECTED=(); break; fi
+    ((rc == 0)) || break
     ans="${ans//,/ }"
     [[ "$ans" =~ ^[[:space:]]*all[[:space:]]*$ ]] && ans="$(seq -s ' ' 1 "$n")"
     [[ "$ans" =~ ^[[:space:]]*none[[:space:]]*$ ]] && { SKILL_PACKS_SELECTED=(); break; }
@@ -753,9 +849,12 @@ choose_claude_theme() {
   fi
   printf '\n  %sClaude status line%s %s(the bar under Claude Code; sample numbers)%s\n\n' "$c_yellow" "$c_reset" "$c_gray" "$c_reset"
   statusline --list
+  local rc
   while true; do
-    printf '%s' "  Which one? (1-$n): "
-    read -r -u 4 ans || break
+    printf '%s' "  Which one? (1-$n; s skip · q quit): "
+    ANSWER_CAN_SKIP=1; read_answer ans 4; rc=$?; ANSWER_CAN_SKIP=0
+    if ((rc == 2)); then skip_component claude_statusline; break; fi
+    ((rc == 0)) || break
     ans="${ans//[[:space:]]/}"
     if [[ "$ans" =~ ^[0-9]+$ ]] && ((ans >= 1 && ans <= n)); then
       CLAUDE_THEME_SELECTED="${STATUSLINE_THEMES[$((ans - 1))]}"; break
@@ -819,8 +918,8 @@ BOX
   fi
   local ans
   while true; do
-    printf '%s' "  [i] install VS Code first (opens the download page and exits)   [c] continue anyway: "
-    read -r -u 4 ans || break
+    printf '%s' "  [i] install VS Code first (opens the download page and exits)   [c] continue anyway   [q] quit: "
+    read_answer ans 4 || break
     case "$ans" in
       [Ii]*)
         have explorer.exe && explorer.exe "https://code.visualstudio.com/download" >/dev/null 2>&1 || true
@@ -1006,14 +1105,14 @@ choose_components() {
 
   local ans
   while true; do
-    printf '%s' "  Do you want to install everything in this list? [y/n/q to quit]: "; read -r -u 4 ans || { select_all; break; }
+    printf '%s' "  Do you want to install everything in this list? [y/n, q or Ctrl+Q to quit]: "
+    read_answer ans 4 || { select_all; break; }
     case "$ans" in
       [Yy]|[Yy][Ee][Ss]) select_all; break ;;
-      [Qq]|[Qq][Uu][Ii][Tt]) printf '  Nothing installed. Bye!\n'; exit 0 ;;
       [Nn]|[Nn][Oo])
         while true; do
           printf '\n  Type the numbers you want, separated by spaces or commas (ranges like 2-5 work).\n'
-          printf '%s' "  Install: "; read -r -u 4 ans || return 1
+          printf '%s' "  Install: "; read_answer ans 4 || return 1
           parse_selection "$ans" || continue
           printf '\n  You picked:\n'
           local k
@@ -1029,7 +1128,7 @@ choose_components() {
             && log_warn "Claude skills need Claude Code; add $(component_number claude_code)"
           [[ -n "${SELECTED[claude_statusline]:-}" && -z "${SELECTED[claude_code]:-}" ]] && ! have claude \
             && log_warn "the Claude status line needs Claude Code; add $(component_number claude_code)"
-          printf '%s' "  Install these? [Y/n]: "; read -r -u 4 ans || break
+          printf '%s' "  Install these? [Y/n, q to quit]: "; read_answer ans 4 || break
           [[ "$ans" =~ ^[Nn] ]] && continue
           break
         done
@@ -1042,6 +1141,7 @@ choose_components() {
 
 # ---------- main ---------------------------------------------------------------
 main() {
+  term_setup
   resolve_repo_dir "$@"
   detect_env
   show_intro
@@ -1052,11 +1152,15 @@ main() {
   printf '\n%s\n' "${c_yellow}Setting up from $ORBIT_DIR (WSL: $IS_WSL, Windows steps: $WIN_OK)${c_reset}"
   sudo -v || { log_err "sudo is required"; exit 1; }
 
-  run_step "Base packages" install_base_packages
   local key
+  STEPS_TODO=("Base packages")
+  for key in "${COMPONENT_KEYS[@]}"; do [[ -n "${SELECTED[$key]:-}" ]] && STEPS_TODO+=("${COMPONENT_NAME[$key]}"); done
+  run_step "Base packages" install_base_packages
   for key in "${COMPONENT_KEYS[@]}"; do
     if [[ -n "${SELECTED[$key]:-}" ]]; then
       run_step "${COMPONENT_NAME[$key]}" "${COMPONENT_FN[$key]}"
+    elif [[ -n "${SKIPPED[$key]:-}" ]]; then
+      STEP_RESULTS+=("${c_gray}– ${COMPONENT_NAME[$key]} (skipped)${c_reset}")
     else
       STEP_RESULTS+=("${c_gray}– ${COMPONENT_NAME[$key]} (not selected)${c_reset}")
     fi

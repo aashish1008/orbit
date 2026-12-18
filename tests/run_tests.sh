@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016  # many tests pass code to bash -c / zsh -c in single quotes on purpose
 # ------------------------------------------------------------------------------
 # orbit tests: run locally (bash tests/run_tests.sh) and in GitHub Actions.
 # Everything runs in throwaway HOME folders; your real config is never touched.
@@ -290,7 +291,6 @@ section "Claude status line: review fixes"
 SLH="$(mktemp -d)"; mkdir -p "$SLH/repo" "$SLH/.claude" "$SLH/bin"
 git -C "$SLH/repo" init -q -b main; git -C "$SLH/repo" -c user.name=T -c user.email=t@t.test commit -q --allow-empty -m init
 REALGIT="$(command -v git)"
-# shellcheck disable=SC2016  # $* and $@ belong to the stub script, not this one
 printf '#!/bin/sh\necho "$*" >>"%s/git.log"\ncase "$*" in *status*) [ -n "$SLOW_STATUS" ] && sleep 3;; esac\nexec "%s" "$@"\n' "$SLH" "$REALGIT" >"$SLH/bin/git"
 chmod +x "$SLH/bin/git"
 printf '{"model":{"display_name":"Opus 5.5"},"workspace":{"current_dir":"%s"}}' "$SLH/repo" >"$SLH/in.json"
@@ -326,6 +326,68 @@ for t in gruvbox boxed pills table gauge; do
 done
 out="$(COLUMNS=200 sl --demo normal | plain)"
 expect_has "wide terminals keep everything" "in 1.2M" "$out"
+
+section "Installer: quit (q / Ctrl+Q) and skip (s) at any question"
+QH="$(mktemp -d)"
+src() {  # src '<code>': run code with install.sh sourced, answers from $ANS, in a temp HOME
+  env HOME="$QH" XDG_CONFIG_HOME="$QH/.config" TTY_IN="$ANS" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" \
+    bash -c "source ./install.sh; $1" 2>&1
+}
+printf '%s\n' q >"$ANS"; out="$(src 'choose_claude_theme; echo AFTER')"; rc=$?
+expect_eq "q at the theme question quits (exit 0)" "0" "$rc"
+expect_has "q before installing says nothing was installed" "Nothing installed" "$(plain <<<"$out")"
+expect_fails "q stops right there" grep -q AFTER <<<"$out"
+printf '%s\n' $'\x11' >"$ANS"; out="$(src 'choose_claude_theme; echo AFTER')"; rc=$?
+expect_eq "Ctrl+Q at the theme question quits" "0 no-after" "$rc $(grep -q AFTER <<<"$out" && echo after || echo no-after)"
+printf '%s\n' s >"$ANS"; out="$(src 'SELECTED[claude_statusline]=1; choose_claude_theme; echo "sel=${SELECTED[claude_statusline]:-none} skip=${SKIPPED[claude_statusline]:-0}"')"
+expect_has "s at the theme question skips the status line" "sel=none skip=1" "$out"
+printf '%s\n' s >"$ANS"; out="$(src 'SELECTED[claude_skills]=1; choose_skill_packs; echo "sel=${SELECTED[claude_skills]:-none} skip=${SKIPPED[claude_skills]:-0}"')"
+expect_has "s at the skill packs question skips the skills" "sel=none skip=1" "$out"
+printf '%s\n' n 1 $'\x11' >"$ANS"; out="$(src 'detect_env >/dev/null; choose_components; echo AFTER')"; rc=$?
+expect_eq "Ctrl+Q at 'Install these?' quits" "0 no-after" "$rc $(grep -q AFTER <<<"$out" && echo after || echo no-after)"
+printf '%s\n' q >"$ANS"
+out="$(src 'exec 3<"$TTY_IN"; STEP_RESULTS=("✓ Git"); STEPS_TODO=(Fake Later); fake() { local a; read_answer a 3; }; run_step Fake fake; echo AFTER')"; rc=$?
+out="$(plain <<<"$out")"
+expect_eq "q inside a step quits (exit 0)" "0" "$rc"
+expect_has "quit summary keeps what was done" "✓ Git" "$out"
+expect_has "quit summary marks the current step stopped" "Fake (stopped)" "$out"
+expect_has "quit summary lists what wasn't started" "Later (not started)" "$out"
+printf '%s\n' s y >"$ANS"
+out="$(src 'exec 3<"$TTY_IN"; STEPS_TODO=(Fake Next); fake() { local a; read_answer a 3 || return 1; }; nxt() { local a; read_answer a 3; echo "next-skip=$ORBIT_SKIP"; }; run_step Fake fake; run_step Next nxt; printf "%s\n" "${STEP_RESULTS[@]}"')"
+out="$(plain <<<"$out")"
+expect_has "s inside a step marks it skipped" "Fake (skipped)" "$out"
+expect_has "a skip doesn't leak into the next step" "next-skip=0" "$out"
+printf '%s\n' 2 n s >"$ANS"
+HOME="$QH" git config --global user.name "Pat Dev"; before="$(cat "$QH/.gitconfig")"
+out="$(src 'STEPS_TODO=("Git accounts (SSH)"); run_step "Git accounts (SSH)" setup_git_accounts; printf "%s\n" "${STEP_RESULTS[@]}"')"
+expect_has "s in the git account questions skips the step" "Git accounts (SSH) (skipped)" "$(plain <<<"$out")"
+expect_eq "skipping git accounts leaves git and SSH settings alone" "$before|no-accounts|no-ssh" \
+  "$(cat "$QH/.gitconfig")|$([[ -e "$QH/.config/git/accounts" ]] && echo accounts || echo no-accounts)|$([[ -e "$QH/.ssh/config" ]] && echo ssh || echo no-ssh)"
+printf '%s\n' 2 n q >"$ANS"
+src 'STEPS_TODO=("Git accounts (SSH)"); run_step "Git accounts (SSH)" setup_git_accounts' >/dev/null; rc=$?
+expect_eq "q in the git account questions quits and changes nothing" "0|$before|no-accounts" \
+  "$rc|$(cat "$QH/.gitconfig")|$([[ -e "$QH/.config/git/accounts" ]] && echo accounts || echo no-accounts)"
+out="$(timeout -s INT --preserve-status 1 env HOME="$QH" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" \
+  bash -c 'source ./install.sh; term_setup; STEPS_TODO=(Slow After); run_step Slow sleep 5' 2>&1)"; rc=$?
+expect_eq "Ctrl+C during a step stops with exit 130" "130" "$rc"
+expect_has "Ctrl+C prints the summary" "After (not started)" "$(plain <<<"$out")"
+
+if command -v script >/dev/null; then
+  # A real (pseudo) terminal: keys are read one by one.
+  PTYS="$(mktemp)"
+  printf 'cd %q\nINSTALL_SH_NO_MAIN=1 bash -c '"'"'source ./install.sh; term_setup; exec 4</dev/tty; read_answer a 4; echo "ANSWER=[$a]"'"'"'\nstty -a\n' "$REPO" >"$PTYS"
+  pty() { (sleep 2; printf '%b' "$1") | timeout 15 script -qec "bash $PTYS" /dev/null | tr -d '\r' | sed $'s/\e\\[[0-9;]*m//g'; }
+  out="$(pty 'ab\x7fc\r')"
+  expect_has "terminal: typing and backspace give the right answer" "ANSWER=[ac]" "$out"
+  out="$(pty '1\x1b[A\r')"
+  expect_has "terminal: arrow keys are ignored and Enter still submits" "ANSWER=[1]" "$out"
+  out="$(pty 'ab\x11')"
+  expect_has "terminal: Ctrl+Q quits at once, without Enter" "Nothing installed" "$out"
+  expect_fails "terminal: Ctrl+Q leaves no answer behind" grep -q 'ANSWER=' <<<"$out"
+  expect_has "terminal: settings are restored after quitting" " ixon" "$out"
+else
+  skip "terminal key tests" "script (util-linux) not installed"
+fi
 
 # ---------------------------------------------------------------------------------
 printf '\n%d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIPPED"
