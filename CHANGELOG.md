@@ -12,6 +12,7 @@
 - New `orbit account`: pick which git account a folder and every repo in it uses (`orbit account work`), see why a folder uses an account, list or remove folder rules. The most specific folder wins, so a personal folder can sit inside a work folder
 - Git accounts setup also asks for other folders per account (e.g. office repos on the Windows drive); pasted Windows paths are accepted
 - Re-running git accounts setup keeps folder rules added with `orbit account`, and now also removes old rules for folders with spaces in their path
+- `gclone` now uses the account from `orbit account` folder rules, not only each account's main folder (matters when two accounts share a server, e.g. two GitHub accounts)
 - Shells that were already open (other tabs, herdr panes) show a one-time notice to type `orbit --reload` when orbit's shell config changes
 
 ## 1.0.2 (17/12/2026)

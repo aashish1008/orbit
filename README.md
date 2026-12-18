@@ -174,6 +174,8 @@ gclone git@github.com:<org>/<repo>.git
 
 `gclone` is only needed for the **first clone** when two accounts share the same server: git's per-folder settings apply only once a repo exists. If an account is the only one on its server (e.g. work on Azure DevOps, personal on GitHub), a normal `git clone` inside its folder works too.
 
+`gclone` follows the same folder rules as `orbit account`, so it also picks the right account in folders you added with `orbit account <label>`.
+
 ### Repos outside the account folders
 
 Repos outside an account's folder (for example office repos under `/mnt/c/...`) use the **default** account. To pick the account for a folder and every repo inside it, go there and run `orbit account`:
