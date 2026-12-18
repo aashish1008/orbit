@@ -777,7 +777,7 @@ install_claude_statusline() {
     [[ -n "$theme" ]] || theme=gruvbox
   fi
   statusline --set "$theme" >/dev/null || return 1
-  statusline --install | while IFS= read -r line; do log_info "$line"; done
+  statusline --install 2>&1 | while IFS= read -r line; do log_info "$line"; done
   statusline --check || { log_err "could not set the status line in ~/.claude/settings.json"; return 1; }
   log_ok "Claude status line: $theme (switch any time: orbit claude-theme)"
   log_info "costs show in \$; for another currency set currency= and usd_rate= in $conf"

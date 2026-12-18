@@ -20,6 +20,7 @@ the model name, so Claude Code always has something to show.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import os
 import re
@@ -113,6 +114,7 @@ class Stats:
     five_reset: datetime | None = None
     week_pct: float | None = None
     week_reset: datetime | None = None
+    cells: int = 10  # bar width; narrowed to fit small terminals
 
 
 def _get(d: dict, *path):
@@ -128,22 +130,50 @@ def _num(x) -> float | None:
 
 
 def git_branch(folder: str) -> tuple[str | None, bool]:
+    # --no-optional-locks: never take .git/index.lock, so git commands Claude runs
+    # at the same moment can't fail with "index.lock: File exists".
     def run(*args: str) -> str:
-        r = subprocess.run(["git", "-C", folder, *args], capture_output=True, text=True, timeout=1)
+        r = subprocess.run(["git", "--no-optional-locks", "-C", folder, *args], capture_output=True, text=True, timeout=1)
         return r.stdout.strip() if r.returncode == 0 else ""
 
     try:
         branch = run("branch", "--show-current") or run("rev-parse", "--short", "HEAD")
-        if not branch:
-            return None, False
-        return branch, bool(run("status", "--porcelain", "--untracked-files=no"))
     except (OSError, subprocess.SubprocessError):
         return None, False
+    if not branch:
+        return None, False
+    try:
+        return branch, bool(run("status", "--porcelain", "--untracked-files=no"))
+    except (OSError, subprocess.SubprocessError):  # slow status (big repo on /mnt/c): keep the branch
+        return branch, False
 
 
 def cache_dir() -> Path:
     base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
     return Path(base) / "orbit"
+
+
+def add_usage(usage_by_id: dict, raw: bytes) -> None:
+    try:
+        msg = json.loads(raw).get("message") or {}
+    except (ValueError, AttributeError):
+        return
+    usage = msg.get("usage") if isinstance(msg, dict) else None
+    if not isinstance(usage, dict) or not msg.get("id"):
+        return
+    tok = lambda k: int(_num(usage.get(k)) or 0)  # noqa: E731
+    usage_by_id[str(msg["id"])] = [tok("input_tokens") + tok("cache_creation_input_tokens") + tok("cache_read_input_tokens"),
+                                   tok("output_tokens")]
+
+
+def save_cache(cache: Path, state: dict) -> None:
+    try:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cache.with_name(f"{cache.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(state))
+        os.replace(tmp, cache)  # atomic: a cancelled run never leaves half a file
+    except OSError:
+        pass
 
 
 def transcript_tokens(transcript: str, session: str) -> tuple[int, int] | None:
@@ -159,30 +189,30 @@ def transcript_tokens(transcript: str, session: str) -> tuple[int, int] | None:
     state = {"path": transcript, "offset": 0, "usage": {}}
     try:
         saved = json.loads(cache.read_text())
-        if saved.get("path") == transcript and saved.get("offset", 0) <= size:
+        if (isinstance(saved, dict) and saved.get("path") == transcript and isinstance(saved.get("usage"), dict)
+                and isinstance(saved.get("offset"), int) and 0 <= saved["offset"] <= size):
             state = saved
     except (OSError, ValueError):
         pass
+    # Read in chunks and save after each one: Claude Code cancels a status line that is
+    # still running when the next update comes, so a long first read must keep its progress.
+    step = int(os.environ.get("ORBIT_STATUSLINE_CHUNK") or 8 * 1024 * 1024)
     with path.open("rb") as f:
         f.seek(state["offset"])
-        chunk = f.read()
-    end = chunk.rfind(b"\n") + 1  # only whole lines; the rest is read next time
-    for raw in chunk[:end].splitlines():
-        try:
-            msg = json.loads(raw).get("message") or {}
-        except (ValueError, AttributeError):
-            continue
-        usage = msg.get("usage") if isinstance(msg, dict) else None
-        if not isinstance(usage, dict) or not msg.get("id"):
-            continue
-        tin = sum(int(usage.get(k) or 0) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
-        state["usage"][msg["id"]] = [tin, int(usage.get("output_tokens") or 0)]
-    state["offset"] += end
-    try:
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text(json.dumps(state))
-    except OSError:
-        pass
+        pending = b""
+        while True:
+            data = f.read(step)
+            if not data:
+                break
+            pending += data
+            end = pending.rfind(b"\n") + 1  # whole lines only; a partial last line waits
+            if end == 0:
+                continue
+            for raw in pending[:end].splitlines():
+                add_usage(state["usage"], raw)
+            state["offset"] += end
+            pending = pending[end:]
+            save_cache(cache, state)
     if not state["usage"]:
         return None
     return sum(u[0] for u in state["usage"].values()), sum(u[1] for u in state["usage"].values())
@@ -286,7 +316,7 @@ def theme_gruvbox(s: Stats) -> list[str]:
     if s.branch:
         top.append(fg(YELLOW, f"{ICON_BRANCH} {branch_text(s)}"))
     if s.ctx_pct is not None:
-        ctx = fg(FG, "ctx ") + bar(s.ctx_pct) + " " + fmt_pct(s.ctx_pct)
+        ctx = fg(FG, "ctx ") + bar(s.ctx_pct, s.cells) + " " + fmt_pct(s.ctx_pct)
         if s.ctx_used is not None and s.ctx_size:
             ctx += fg(GRAY, f" ({fmt_tokens(s.ctx_used)}/{fmt_tokens(s.ctx_size)})")
         top.append(ctx)
@@ -333,9 +363,9 @@ def theme_boxed(s: Stats) -> list[str]:
     cost = fg(ORANGE, fmt_cost(s)) if s.cost is not None else ""
     gauges = []
     if s.ctx_pct is not None:
-        gauges.append(fg(FG, "ctx ") + bar(s.ctx_pct) + " " + fmt_pct(s.ctx_pct))
+        gauges.append(fg(FG, "ctx ") + bar(s.ctx_pct, s.cells) + " " + fmt_pct(s.ctx_pct))
     for label, pct, when in limit_parts(s, short=True):
-        gauges.append(fg(FG, f"{label} ") + bar(pct) + " " + fmt_pct(pct) + (fg(GRAY, f" {when}") if when else ""))
+        gauges.append(fg(FG, f"{label} ") + bar(pct, s.cells) + " " + fmt_pct(pct) + (fg(GRAY, f" {when}") if when else ""))
     middle = "   ".join(gauges)
     foot = ""
     if s.tok_in is not None:
@@ -417,9 +447,9 @@ def theme_gauge(s: Stats) -> list[str]:
         top.append(fg(ORANGE, fmt_cost(s)))
     gauges = []
     if s.ctx_pct is not None:
-        gauges.append(fg(GRAY, "ctx ") + gauge(s.ctx_pct) + " " + fmt_pct(s.ctx_pct))
+        gauges.append(fg(GRAY, "ctx ") + gauge(s.ctx_pct, s.cells) + " " + fmt_pct(s.ctx_pct))
     for label, pct, when in limit_parts(s, short=True):
-        gauges.append(fg(GRAY, f"{label} ") + gauge(pct) + " " + fmt_pct(pct) + (fg(GRAY, f" {when}") if when else ""))
+        gauges.append(fg(GRAY, f"{label} ") + gauge(pct, s.cells) + " " + fmt_pct(pct) + (fg(GRAY, f" {when}") if when else ""))
     return [DOT.join(top)] + (["   ".join(gauges)] if gauges else [])
 
 
@@ -432,8 +462,32 @@ THEMES: dict[str, Callable[[Stats], list[str]]] = {
 }
 
 
+# Least important first. Claude Code cuts lines longer than COLUMNS - 4, which would
+# lose the parts at the end (cost, limits), so drop these until the line fits.
+NARROW_STEPS: list[Callable[[Stats], None]] = [
+    lambda s: setattr(s, "tok_in", None),
+    lambda s: setattr(s, "folder", None),
+    lambda s: (setattr(s, "ctx_used", None), setattr(s, "ctx_size", None)),
+    lambda s: setattr(s, "branch", None),
+    lambda s: (setattr(s, "five_reset", None), setattr(s, "week_reset", None)),
+    lambda s: setattr(s, "cells", 5),
+]
+
+
 def render(s: Stats, theme: str) -> str:
-    return "\n".join(THEMES.get(theme, theme_gruvbox)(s))
+    draw = THEMES.get(theme, theme_gruvbox)
+    lines = draw(s)
+    try:
+        budget = int(os.environ.get("COLUMNS", "")) - 4
+    except ValueError:
+        return "\n".join(lines)
+    s = dataclasses.replace(s)
+    for narrow in NARROW_STEPS:
+        if max(map(vis_len, lines)) <= budget:
+            break
+        narrow(s)
+        lines = draw(s)
+    return "\n".join(lines)
 
 
 # ---------- picking and installing ----------------------------------------------------------------------
@@ -488,7 +542,15 @@ def set_theme(value: str) -> int:
 
 def install() -> int:
     path = settings_path()
-    data = load_jsonc(path) if path.exists() else {}
+    try:
+        data = load_jsonc(path) if path.exists() else {}
+    except ValueError as e:
+        where = f" (line {e.lineno}, column {e.colno})" if isinstance(e, json.JSONDecodeError) else ""
+        print(f"{path} isn't valid JSON{where}: fix or remove it, then run: orbit claude-theme", file=sys.stderr)
+        return 1
+    if not isinstance(data, dict):
+        print(f"{path} doesn't hold a JSON object: fix or remove it, then run: orbit claude-theme", file=sys.stderr)
+        return 1
     if data.get("statusLine") == STATUS_LINE:
         print(f"already set in {path}")
         return 0

@@ -286,6 +286,47 @@ expect_has "doctor gives the fix" "orbit claude-theme" "$out"
 out="$(cd "$H" && HOME="$H" XDG_CONFIG_HOME="$H/.config" PATH="$CSTUB:$PATH" bash "$REPO/bin/orbit-doctor" --offline 2>&1 | plain)"
 expect_has "doctor shows the theme in use" "Claude status line: pills" "$out"
 
+section "Claude status line: review fixes"
+SLH="$(mktemp -d)"; mkdir -p "$SLH/repo" "$SLH/.claude" "$SLH/bin"
+git -C "$SLH/repo" init -q -b main; git -C "$SLH/repo" -c user.name=T -c user.email=t@t.test commit -q --allow-empty -m init
+REALGIT="$(command -v git)"
+# shellcheck disable=SC2016  # $* and $@ belong to the stub script, not this one
+printf '#!/bin/sh\necho "$*" >>"%s/git.log"\ncase "$*" in *status*) [ -n "$SLOW_STATUS" ] && sleep 3;; esac\nexec "%s" "$@"\n' "$SLH" "$REALGIT" >"$SLH/bin/git"
+chmod +x "$SLH/bin/git"
+printf '{"model":{"display_name":"Opus 5.5"},"workspace":{"current_dir":"%s"}}' "$SLH/repo" >"$SLH/in.json"
+HOME="$SLH" PATH="$SLH/bin:$PATH" python3 claude/statusline.py <"$SLH/in.json" >/dev/null
+expect_fails "status line git calls never take git's index lock" grep -v -- '--no-optional-locks' "$SLH/git.log"
+out="$(HOME="$SLH" SLOW_STATUS=1 PATH="$SLH/bin:$PATH" python3 claude/statusline.py <"$SLH/in.json" | plain)"
+expect_has "a slow git status still shows the branch" "main" "$out"
+# a transcript read in tiny chunks gives the same totals, with ids split across chunks
+out="$(sl_input "$SLH/repo" "$TR" | HOME="$SLH" XDG_CACHE_HOME="$SLH/cache" ORBIT_STATUSLINE_CHUNK=150 python3 claude/statusline.py | plain)"
+expect_has "chunked transcript reading counts each message once" "in 2.0k" "$out"
+cache="$(find "$SLH/cache" -name 'statusline-*.json' | head -1)"
+expect_eq "chunked reading saves its progress to the end" "$(wc -c <"$TR" | tr -d ' ')" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["offset"])' "$cache")"
+before="$(stat -c %Y.%s "$cache")"; sleep 1.1
+sl_input "$SLH/repo" "$TR" | HOME="$SLH" XDG_CACHE_HOME="$SLH/cache" python3 claude/statusline.py >/dev/null
+expect_eq "nothing new in the transcript: the cache isn't rewritten" "$before" "$(stat -c %Y.%s "$cache")"
+echo '[1,2]' >"$cache"
+out="$(sl_input "$SLH/repo" "$TR" | HOME="$SLH" XDG_CACHE_HOME="$SLH/cache" python3 claude/statusline.py | plain)"
+expect_has "a cache of the wrong shape is rebuilt" "in 2.0k" "$out"
+printf '{ "model": "opus", oops }\n' >"$SLH/.claude/settings.json"
+out="$(HOME="$SLH" python3 claude/statusline.py --install 2>&1)"; rc=$?
+expect_eq "--install on a broken settings.json exits 1" "1" "$rc"
+expect_has "and names the file" "settings.json" "$out"
+expect_has "and says what to do" "fix or remove it" "$out"
+expect_fails "and prints no traceback" grep -q Traceback <<<"$out"
+echo '[]' >"$SLH/.claude/settings.json"
+out="$(HOME="$SLH" python3 claude/statusline.py --install 2>&1)"; rc=$?
+expect_eq "--install on a settings.json that isn't an object exits 1" "1 no-traceback" "$rc $(grep -q Traceback <<<"$out" && echo traceback || echo no-traceback)"
+for t in gruvbox boxed pills table gauge; do
+  out="$(COLUMNS=60 sl --theme "$t" --demo warning | plain)"
+  widest="$(python3 -c 'import sys; print(max(len(l) for l in sys.stdin.read().splitlines()))' <<<"$out")"
+  expect_eq "theme $t fits a 60-column terminal" "yes" "$( ((widest <= 56)) && echo yes || echo "no ($widest)")"
+  expect_has "theme $t keeps the weekly limit when narrow" "86%" "$out"
+done
+out="$(COLUMNS=200 sl --demo normal | plain)"
+expect_has "wide terminals keep everything" "in 1.2M" "$out"
+
 # ---------------------------------------------------------------------------------
 printf '\n%d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIPPED"
 ((FAIL == 0))
