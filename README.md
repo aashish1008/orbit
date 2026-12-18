@@ -260,6 +260,7 @@ Skills load in the next `claude` session. Install without questions with `SKILL_
 | Git shortcuts | `gs` status, `ga` add, `gc` commit, `gp` push, `gl` pull, `gd` diff, `glog` history |
 | Reload the shell (after an install or `git pull`) | `orbit --reload` |
 | Check the whole setup (shell, prompt, font, git accounts, SSH logins, folder rules) | `orbit doctor` (`--offline` skips the SSH tests) |
+| Undo orbit's changes | `orbit uninstall` (see [Uninstalling](#uninstalling)) |
 | Go to orbit | `orbit` |
 | Add something you skipped | `cd ~/orbit && ./install.sh`, then pick its number |
 
@@ -332,17 +333,26 @@ Changes to the prompt and shell config apply as soon as you open a new terminal,
 
 ## Uninstalling
 
-orbit backs up anything it replaces as `*.bak.<timestamp>`. To undo it by hand:
-
 ```bash
-chsh -s /bin/bash                          # back to bash
-rm ~/.zshrc ~/.config/posh/orbit.omp.json  # remove orbit's links
-ls ~/.zshrc.bak.* 2>/dev/null              # restore your old config if one was backed up
-rm -rf ~/miniconda3                        # optional: remove Miniconda
-rm -rf ~/orbit                             # remove orbit itself
+orbit uninstall --dry-run   # see what it would undo; changes nothing
+orbit uninstall             # undo it, asking before each step
 ```
 
-SSH keys in `~/.ssh` and the Windows font are left in place on purpose.
+It shows the plan, then asks before each step:
+
+| Step | What happens |
+|---|---|
+| Shell config and prompt | removes the `~/.zshrc` and theme links, and restores your old `~/.zshrc` if orbit backed one up |
+| Default shell | asks whether to switch back to bash |
+| Git accounts | removes folder rules, `~/.config/git/accounts` and `accounts.d`; your global git name and email stay |
+| SSH config | removes only orbit's block in `~/.ssh/config`; your other hosts stay |
+| Windows Terminal and VS Code | removes only orbit's font and Gruvbox Dark scheme; your other settings stay |
+
+Add `--tools` to also be asked about oh-my-posh, the zsh plugins, the Claude skill packs and Miniconda. **Removing Miniconda deletes your conda environments.**
+
+Before changing anything, it copies every file it touches to `~/orbit-uninstall-<timestamp>/`, so you can put any of them back. It never removes your SSH keys, your repos, `~/.zshrc.local` or `~/orbit`. When it's done, remove orbit itself with `rm -rf ~/orbit`.
+
+Tools with their own uninstallers: Claude Code (`claude` docs), herdr, zoxide (`rm ~/.local/bin/zoxide`), VS Code and the Nerd Font (Windows **Settings → Apps** and **Settings → Personalization → Fonts**).
 
 ---
 
@@ -356,6 +366,7 @@ assets/                            logo (SVG), icon, social preview image
 zsh/zshrc                          shell config and git-account helpers
 bin/orbit-account                  `orbit account`: which git account each folder uses
 bin/orbit-doctor                   `orbit doctor`: read-only health check with fixes
+bin/orbit-uninstall                `orbit uninstall`: undo orbit's changes, step by step
 tests/run_tests.sh                 test suite (also runs on GitHub for every push)
 claude/skills_catalog.txt          Claude skills offered, by category and pack
 posh/orbit.omp.json                oh-my-posh theme

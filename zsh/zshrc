@@ -115,6 +115,7 @@ alias cl='claude'
 #   orbit --reload   restart this shell with the latest orbit config
 #   orbit account    which git account this folder uses; `orbit account <label>` sets it
 #   orbit doctor     check the whole setup and say how to fix problems (read-only)
+#   orbit uninstall  undo orbit's changes, asking before each step
 #   orbit --help     show this help
 # Shells from orbit 1.0.x had `alias orbit='cd ~/orbit'`; drop it, or re-sourcing
 # this file fails to parse and `orbit --reload` turns into `cd ~/orbit --reload`.
@@ -125,11 +126,13 @@ orbit() {
     -r|--reload)  exec zsh ;;
     account)      shift; bash "$HOME/orbit/bin/orbit-account" "$@" ;;
     doctor)       shift; bash "$HOME/orbit/bin/orbit-doctor" "$@" ;;
-    -h|--help)    print "usage: orbit [--reload | account … | doctor | --help]"
+    uninstall)    shift; bash "$HOME/orbit/bin/orbit-uninstall" "$@" ;;
+    -h|--help)    print "usage: orbit [--reload | account … | doctor | uninstall | --help]"
                   print "  orbit            go to ~/orbit"
                   print "  orbit --reload   restart this shell with the latest orbit config"
                   print "  orbit account    which git account this folder uses (orbit account --help)"
-                  print "  orbit doctor     check the setup and say how to fix problems" ;;
+                  print "  orbit doctor     check the setup and say how to fix problems"
+                  print "  orbit uninstall  undo orbit's changes (orbit uninstall --help)" ;;
     *)            print -u2 "orbit: unknown option '$1' (see: orbit --help)"; return 1 ;;
   esac
 }
