@@ -20,6 +20,8 @@ zsh/zshrc                          linked to ~/.zshrc; aliases, gclone/gwho/gacc
                                    the `orbit` command (`orbit`, `orbit --reload`, `orbit account`, `orbit doctor`, `orbit --help`)
 bin/orbit-account                  folder → git account rules (includeIf); used by `orbit account` and install.sh
 bin/orbit-doctor                   `orbit doctor`: read-only checks; ✗ = broken (exit 1), ! = warning, each with a fix
+tests/run_tests.sh                 the test suite (temp HOMEs only); run locally and in CI
+.github/workflows/checks.yml       GitHub Actions: installs zsh, shellcheck, oh-my-posh and runs the tests
 posh/orbit.omp.json                oh-my-posh theme, linked to ~/.config/posh/orbit.omp.json
 windows/install_nerd_font.ps1      per-user font install on Windows (no admin)
 windows/configure_windows_apps.py  edits Windows Terminal + VS Code settings.json (JSONC-safe)
@@ -196,14 +198,23 @@ label|name|email|host|alias|folder|keyfile|settings_url
 
 # Testing
 
-Run these before every commit that touches the matching file:
+Run the test suite before every commit. It must end with `0 failed`:
 
 ```bash
-shellcheck -S warning install.sh                 # must be clean
-bash -n install.sh && zsh -n zsh/zshrc           # syntax
-python3 -m py_compile windows/configure_windows_apps.py
-oh-my-posh print primary --config posh/orbit.omp.json --shell zsh --terminal-width 120
+bash tests/run_tests.sh
 ```
+
+It runs shellcheck, the syntax checks, the prompt theme (render, account,
+date, options surviving `config export`), the skills catalog format,
+`orbit account`, `gclone`, the `orbit` command, `orbit doctor`, and a
+scripted git-accounts install with `ssh` stubbed out. Everything happens in
+throwaway `HOME` folders. GitHub Actions (`.github/workflows/checks.yml`)
+runs the same script on every push and pull request; a red check blocks
+nothing by itself, but don't merge until it's green.
+
+**When you add behaviour, add a test** for it in `tests/run_tests.sh`
+(`check`, `expect_eq`, `expect_has`, `expect_fails`). Make sure a new test
+fails when the code is wrong: break the code on purpose once and watch it fail.
 
 Run the installer without touching your real home folder:
 
