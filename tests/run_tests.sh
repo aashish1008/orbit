@@ -42,7 +42,7 @@ email_in() { git init -q "$1" 2>/dev/null; HOME="$H" git -C "$1" config user.ema
 # ---------------------------------------------------------------------------------
 section "Lint and syntax"
 check "shellcheck -S warning install.sh" shellcheck -S warning install.sh
-check "shellcheck bin/* tests/*.sh" shellcheck bin/orbit-account bin/orbit-doctor tests/run_tests.sh
+check "shellcheck bin/* tests/*.sh" shellcheck bin/orbit-account bin/orbit-doctor bin/orbit-uninstall tests/run_tests.sh
 check "bash -n install.sh" bash -n install.sh
 check "zsh -n zsh/zshrc" zsh -n zsh/zshrc
 check "configure_windows_apps.py compiles" python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' windows/configure_windows_apps.py
@@ -116,7 +116,7 @@ expect_eq "gclone elsewhere leaves the URL alone" "git@github.com:acme/app.git" 
 
 section "orbit command (zsh)"
 out="$(HOME="$H" zsh -ic 'orbit --help' 2>&1)"
-for w in --reload account doctor; do expect_has "orbit --help lists $w" "$w" "$out"; done
+for w in --reload account doctor uninstall; do expect_has "orbit --help lists $w" "$w" "$out"; done
 expect_fails "unknown orbit option fails" env HOME="$H" zsh -ic 'orbit --nope'
 out="$(HOME="$H" zsh -fic "alias orbit='cd ~/orbit'; source \$HOME/.zshrc; whence -w orbit" 2>&1)"
 expect_has "re-sourcing replaces the old orbit alias" "orbit: function" "$out"
@@ -148,6 +148,49 @@ HOME="$H" PATH="$STUB:/usr/bin:/bin" TTY_IN="$ANS" INSTALL_SH_NO_MAIN=1 ORBIT_DI
   bash -c 'source ./install.sh; setup_git_accounts' >/dev/null 2>&1
 expect_eq "re-running setup keeps orbit account rules" "pat@personal.test" "$(email_in "$H/Office Stuff/mine/r3")"
 expect_eq "re-running setup keeps extra folders" "pat@work.test" "$(email_in "$H/Office Stuff/r4")"
+
+section "orbit uninstall (SKIP_WINDOWS=1; never answers yes to changing the login shell)"
+H="$(new_home)"; mkdir -p "$H/.config/posh" "$H/office"
+echo "# my old zshrc" >"$H/.zshrc.bak.20260101000000"
+ln -s "$H/orbit/zsh/zshrc" "$H/.zshrc"; ln -s "$H/orbit/posh/orbit.omp.json" "$H/.config/posh/orbit.omp.json"
+acct --restore <<<"$H/work|work" >/dev/null; acct work "$H/office" >/dev/null
+printf 'Host mine\n  User me\n# >>> orbit git accounts >>>\nHost github.com\n# <<< orbit git accounts <<<\nHost other\n' >"$H/.ssh/config"
+touch "$H/.ssh/id_p"
+un() { HOME="$H" SKIP_WINDOWS=1 TTY_IN="$ANS" bash "$REPO/bin/orbit-uninstall"; }
+out="$(HOME="$H" SKIP_WINDOWS=1 bash "$REPO/bin/orbit-uninstall" --dry-run 2>&1)"
+expect_has "dry run shows the plan" "restore" "$out"
+expect_eq "dry run changes nothing" "$H/orbit/zsh/zshrc" "$(readlink "$H/.zshrc")"
+printf '%s\n' n >"$ANS"; un >/dev/null 2>&1
+expect_eq "answering no to Start changes nothing" "$H/orbit/zsh/zshrc" "$(readlink "$H/.zshrc")"
+# The "switch back to bash?" question is only asked when the login shell is zsh
+# (it's bash on CI machines); answer it NO, so the real login shell never changes.
+if [[ "$(getent passwd "$USER" | cut -d: -f7)" == */zsh ]]; then
+  printf '%s\n' y y n y y >"$ANS"     # start, links, bash=NO, git, ssh
+else
+  printf '%s\n' y y y y >"$ANS"       # start, links, git, ssh
+fi
+un >/dev/null 2>&1
+expect_eq "old ~/.zshrc is restored from its backup" "# my old zshrc" "$(cat "$H/.zshrc")"
+expect_fails "prompt theme link is removed" test -e "$H/.config/posh/orbit.omp.json"
+expect_eq "folder rules are removed" "0" "$(grep -c includeIf "$H/.gitconfig")"
+expect_eq "global git email is kept" "pat@personal.test" "$(HOME="$H" git config --global user.email)"
+expect_fails "accounts file is removed" test -e "$H/.config/git/accounts"
+expect_eq "only orbit's block leaves ~/.ssh/config" "Host mine|  User me|Host other" "$(paste -sd'|' "$H/.ssh/config")"
+check "SSH keys are kept" test -e "$H/.ssh/id_p"
+saved="$(find "$H"/orbit-uninstall-* -type f -o -type l | sed "s|$H/orbit-uninstall-[0-9]*/||" | sort | paste -sd' ')"
+expect_eq "everything changed is saved first" ".config/git/accounts .config/git/accounts.d/work.gitconfig .config/posh/orbit.omp.json .gitconfig .ssh/config .zshrc" "$saved"
+
+section "Windows settings: apply, then undo (fake settings files)"
+W="$(mktemp -d)"; mkdir -p "$W/la/Packages/Microsoft.WindowsTerminal_8wekyb3d8bbwe/LocalState" "$W/ad/Code/User"
+WT="$W/la/Packages/Microsoft.WindowsTerminal_8wekyb3d8bbwe/LocalState/settings.json"
+printf '{\n  // a comment\n  "profiles": {"defaults": {"opacity": 90}, "list": []},\n  "schemes": [{"name": "Mine"}]\n}\n' >"$WT"
+printf '{"editor.fontSize": 15}\n' >"$W/ad/Code/User/settings.json"
+wapp() { python3 windows/configure_windows_apps.py --font "JetBrainsMono Nerd Font" --localappdata "$W/la" --appdata "$W/ad" "$@" >/dev/null; }
+jq_py() { python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])), sort_keys=True))' "$1"; }
+wapp; expect_has "apply sets the Terminal font" "JetBrainsMono Nerd Font" "$(jq_py "$WT")"
+wapp --undo
+expect_eq "undo leaves only your own Terminal settings" '{"profiles": {"defaults": {"opacity": 90}, "list": []}, "schemes": [{"name": "Mine"}]}' "$(jq_py "$WT")"
+expect_eq "undo leaves only your own VS Code settings" '{"editor.fontSize": 15}' "$(jq_py "$W/ad/Code/User/settings.json")"
 
 # ---------------------------------------------------------------------------------
 printf '\n%d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIPPED"

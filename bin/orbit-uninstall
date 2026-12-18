@@ -1,0 +1,253 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2088  # messages show paths as ~/… on purpose (display text)
+# ------------------------------------------------------------------------------
+# orbit uninstall: undo orbit's changes to this machine, step by step.
+# Run it as `orbit uninstall` from zsh.
+#
+#   orbit uninstall              shows the plan, then asks before each step
+#   orbit uninstall --tools      also offers to remove tools orbit installed
+#   orbit uninstall --dry-run    shows the plan and changes nothing
+#
+# Never removed: SSH keys (~/.ssh/id_*), your repos, ~/.zshrc.local, ~/orbit.
+# Everything it changes is copied to ~/orbit-uninstall-<timestamp>/ first.
+# Answers are read from the terminal (TTY_IN can point at a file, for tests).
+# ------------------------------------------------------------------------------
+set -uo pipefail
+
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ORBIT_HOME="${ORBIT_DIR:-$HOME/orbit}"
+ACCOUNTS_FILE="$HOME/.config/git/accounts"
+INC_DIR="$HOME/.config/git/accounts.d"
+SSH_CFG="$HOME/.ssh/config"
+SSH_BLOCK_START="# >>> orbit git accounts >>>"
+SSH_BLOCK_END="# <<< orbit git accounts <<<"
+NERD_FONT_FACE="${NERD_FONT_FACE:-JetBrainsMono Nerd Font}"
+SAVE_DIR="$HOME/orbit-uninstall-$(date +%Y%m%d%H%M%S)"
+DRY=0; TOOLS=0
+
+if [[ -t 1 ]]; then
+  c_reset=$'\e[0m'; c_green=$'\e[38;2;184;187;38m'; c_yellow=$'\e[38;2;250;189;47m'
+  c_red=$'\e[38;2;251;73;52m'; c_gray=$'\e[38;2;146;131;116m'; c_blue=$'\e[38;2;131;165;152m'
+else
+  c_reset=""; c_green=""; c_yellow=""; c_red=""; c_gray=""; c_blue=""
+fi
+step() { printf '\n%s%s%s\n' "$c_blue" "$*" "$c_reset"; }
+ok()   { printf '  %s✓%s %s\n' "$c_green" "$c_reset" "$*"; }
+warn() { printf '  %s!%s %s\n' "$c_yellow" "$c_reset" "$*"; }
+err()  { printf '  %s✗%s %s\n' "$c_red" "$c_reset" "$*"; }
+info() { printf '    %s%s%s\n' "$c_gray" "$*" "$c_reset"; }
+have() { command -v "$1" >/dev/null 2>&1; }
+pretty() { local p="$1"; [[ "$p" == "$HOME" || "$p" == "$HOME/"* ]] && p="~${p#"$HOME"}"; printf '%s' "$p"; }
+is_orbit_link() { [[ -L "$1" && "$(readlink -f "$1")" == "$(readlink -f "$ORBIT_HOME")"/* ]]; }
+
+# ask "<question>" <default y|n>: returns 0 for yes. Loops until y or n.
+ask() {
+  local q="$1" def="$2" a hint="[y/N]"
+  [[ "$def" == y ]] && hint="[Y/n]"
+  while true; do
+    printf '  %s %s: ' "$q" "$hint"
+    read -r -u 4 a || return 1
+    a="${a:-$def}"
+    case "$a" in [Yy]*) return 0 ;; [Nn]*) return 1 ;; esac
+    err "type y or n"
+  done
+}
+
+# Copy a file or folder into SAVE_DIR (keeping its path below $HOME) before touching it.
+save() {
+  local src="$1" rel dst
+  [[ -e "$src" || -L "$src" ]] || return 0
+  rel="${src#"$HOME"/}"; dst="$SAVE_DIR/$rel"
+  mkdir -p "$(dirname "$dst")"
+  cp -a "$src" "$dst"
+}
+
+newest_backup() { compgen -G "$1.bak.*" | sort | tail -1; }
+
+# ---------- what's there --------------------------------------------------------------
+plan() {
+  step "orbit uninstall: what it can undo"
+  local any=0 b
+  if is_orbit_link "$HOME/.zshrc"; then
+    any=1; b="$(newest_backup "$HOME/.zshrc")"
+    ok "~/.zshrc is orbit's  → remove the link${b:+ and restore $(pretty "$b")}"
+  fi
+  if is_orbit_link "$HOME/.config/posh/orbit.omp.json"; then
+    any=1; ok "prompt theme link  → remove"
+  fi
+  if [[ "$(getent passwd "$USER" | cut -d: -f7)" == */zsh ]]; then
+    any=1; ok "default shell is zsh  → ask whether to switch back to bash"
+  fi
+  if [[ -s "$ACCOUNTS_FILE" ]]; then
+    any=1; ok "git accounts ($(wc -l <"$ACCOUNTS_FILE") account(s)) and their folder rules  → ask"
+    info "keeps: your SSH keys, and your global git name and email"
+  fi
+  if grep -qxF "$SSH_BLOCK_START" "$SSH_CFG" 2>/dev/null; then
+    any=1; ok "orbit's block in ~/.ssh/config  → ask (the rest of the file is kept)"
+  fi
+  if win_ok; then
+    any=1; ok "Windows Terminal and VS Code font/colours  → ask (removes only orbit's values)"
+  fi
+  if ((TOOLS)); then
+    have oh-my-posh && ok "oh-my-posh  → ask"
+    [[ -d "$HOME/.local/share/zsh/plugins" ]] && ok "zsh plugins (autosuggestions, syntax highlighting)  → ask"
+    have claude && ok "Claude skill packs  → ask"
+    [[ -d "$HOME/miniconda3" ]] && ok "Miniconda (~/miniconda3, including its environments)  → ask"
+  else
+    info "tools (oh-my-posh, Miniconda, …) stay; add --tools to be asked about them"
+  fi
+  ((any)) || ok "nothing of orbit's is set up here"
+  printf '\n'
+  info "never removed: SSH keys, your repos, ~/.zshrc.local, ~/orbit itself"
+  info "Claude Code, herdr, zoxide, VS Code and the font have their own uninstallers (see the README)"
+  return 0
+}
+
+win_ok() { grep -qi microsoft /proc/version 2>/dev/null && [[ "${SKIP_WINDOWS:-0}" != 1 ]] && have powershell.exe && have wslpath; }
+
+# ---------- steps -------------------------------------------------------------------------
+undo_shell_config() {
+  is_orbit_link "$HOME/.zshrc" || is_orbit_link "$HOME/.config/posh/orbit.omp.json" || return 0
+  step "Shell config and prompt"
+  ask "Remove orbit's ~/.zshrc and prompt theme links?" y || { info "kept"; return 0; }
+  local b
+  if is_orbit_link "$HOME/.zshrc"; then
+    rm "$HOME/.zshrc"
+    b="$(newest_backup "$HOME/.zshrc")"
+    if [[ -n "$b" ]]; then mv "$b" "$HOME/.zshrc"; ok "restored your old ~/.zshrc from $(pretty "$b")"
+    else ok "removed the ~/.zshrc link"; fi
+  fi
+  if is_orbit_link "$HOME/.config/posh/orbit.omp.json"; then
+    rm "$HOME/.config/posh/orbit.omp.json"; ok "removed the prompt theme link"
+  fi
+}
+
+undo_login_shell() {
+  [[ "$(getent passwd "$USER" | cut -d: -f7)" == */zsh ]] || return 0
+  step "Default shell"
+  if ask "Switch your default shell back to bash?" n; then
+    if chsh -s "$(command -v bash)"; then ok "default shell is bash (from the next terminal)"
+    else err "could not change it; run: chsh -s $(command -v bash)"; fi
+  elif [[ ! -e "$HOME/.zshrc" ]]; then
+    # zsh without a ~/.zshrc starts a setup wizard; give it an empty one instead.
+    printf '# ~/.zshrc (left empty by orbit uninstall)\n' >"$HOME/.zshrc"
+    ok "kept zsh, with an empty ~/.zshrc (so zsh doesn't start its setup wizard)"
+  else
+    info "kept zsh"
+  fi
+}
+
+undo_git_accounts() {
+  [[ -s "$ACCOUNTS_FILE" ]] || [[ -d "$INC_DIR" ]] || return 0
+  step "Git accounts"
+  info "removes: folder rules, ~/.config/git/accounts and accounts.d (your SSH keys stay)"
+  ask "Remove orbit's git account settings?" n || { info "kept"; return 0; }
+  save "$HOME/.gitconfig"; save "$ACCOUNTS_FILE"; save "$INC_DIR"
+  if [[ -s "$ACCOUNTS_FILE" ]]; then
+    bash "$SELF_DIR/orbit-account" --restore </dev/null >/dev/null && ok "removed the folder rules from ~/.gitconfig"
+  fi
+  rm -rf "$INC_DIR" "$ACCOUNTS_FILE"
+  ok "removed ~/.config/git/accounts and accounts.d"
+  info "repos outside other folders now use your global git name and email"
+}
+
+undo_ssh_block() {
+  grep -qxF "$SSH_BLOCK_START" "$SSH_CFG" 2>/dev/null || return 0
+  step "SSH config"
+  info "removes only the lines between '$SSH_BLOCK_START' and '$SSH_BLOCK_END'"
+  ask "Remove orbit's block from ~/.ssh/config?" n || { info "kept"; return 0; }
+  save "$SSH_CFG"
+  awk -v s="$SSH_BLOCK_START" -v e="$SSH_BLOCK_END" '$0==s{skip=1} !skip{print} $0==e{skip=0}' "$SSH_CFG" >"$SSH_CFG.tmp" \
+    && mv "$SSH_CFG.tmp" "$SSH_CFG" && chmod 600 "$SSH_CFG"
+  ok "removed orbit's block (your SSH keys in ~/.ssh are still there)"
+}
+
+undo_windows_apps() {
+  win_ok || return 0
+  step "Windows Terminal and VS Code"
+  info "removes only orbit's font and Gruvbox Dark scheme; a .bak copy is saved next to each settings file"
+  ask "Undo orbit's font and colour settings?" n || { info "kept"; return 0; }
+  local la ad
+  # shellcheck disable=SC2016  # $env:… is PowerShell, not bash
+  la="$(wslpath "$(powershell.exe -NoProfile -NonInteractive -Command '$env:LOCALAPPDATA' 2>/dev/null | tr -d '\r')")"
+  # shellcheck disable=SC2016
+  ad="$(wslpath "$(powershell.exe -NoProfile -NonInteractive -Command '$env:APPDATA' 2>/dev/null | tr -d '\r')")"
+  python3 "$ORBIT_HOME/windows/configure_windows_apps.py" --undo --font "$NERD_FONT_FACE" --localappdata "$la" --appdata "$ad" \
+    || err "some settings could not be changed (see above)"
+}
+
+undo_tools() {
+  ((TOOLS)) || return 0
+  step "Tools"
+  if have oh-my-posh && ask "Remove oh-my-posh (~/.local/bin/oh-my-posh)?" n; then
+    rm -f "$HOME/.local/bin/oh-my-posh" && ok "removed oh-my-posh"
+  fi
+  if [[ -d "$HOME/.local/share/zsh/plugins" ]] && ask "Remove the zsh plugins (~/.local/share/zsh/plugins)?" n; then
+    rm -rf "$HOME/.local/share/zsh/plugins" && ok "removed the zsh plugins"
+  fi
+  if have claude; then
+    local p
+    for p in superpowers@superpowers-marketplace mattpocock-skills@mattpocock; do
+      grep -qF "$p" <<<"$(claude plugin list 2>/dev/null)" || continue
+      ask "Remove the Claude skill pack ${p%@*}?" n && claude plugin uninstall "$p" >/dev/null 2>&1 && ok "removed ${p%@*}"
+    done
+  fi
+  if [[ -d "$HOME/miniconda3" ]]; then
+    warn "Miniconda holds your conda environments; removing it deletes them"
+    if ask "Remove Miniconda (~/miniconda3) and all its environments?" n; then
+      rm -rf "$HOME/miniconda3" && ok "removed Miniconda"
+    fi
+  fi
+}
+
+usage() {
+  cat <<EOF
+usage: orbit uninstall [--tools] [--dry-run]
+
+Undoes orbit's changes step by step, asking before each one:
+  ~/.zshrc and prompt theme links (restores your old ~/.zshrc if orbit backed one up),
+  default shell, git account settings and folder rules, orbit's block in
+  ~/.ssh/config, and orbit's font/colours in Windows Terminal and VS Code.
+
+  --tools     also ask about oh-my-posh, the zsh plugins, Claude skill packs, Miniconda
+  --dry-run   show what it would do and stop
+
+Never removed: SSH keys, your repos, ~/.zshrc.local, ~/orbit.
+Files it changes are copied to ~/orbit-uninstall-<timestamp>/ first.
+EOF
+}
+
+main() {
+  local a
+  for a in "$@"; do
+    case "$a" in
+      --tools)   TOOLS=1 ;;
+      --dry-run) DRY=1 ;;
+      -h|--help) usage; return 0 ;;
+      *) printf 'orbit uninstall: unknown option %s\n' "$a" >&2; usage >&2; return 1 ;;
+    esac
+  done
+  plan
+  ((DRY)) && { info "dry run: nothing changed"; return 0; }
+  if ! { exec 4<"${TTY_IN:-/dev/tty}"; } 2>/dev/null; then
+    err "orbit uninstall needs a terminal to ask questions"; return 1
+  fi
+  ask "Start?" n || { info "nothing changed"; return 0; }
+  mkdir -p "$SAVE_DIR"
+  save "$HOME/.zshrc"; save "$HOME/.config/posh/orbit.omp.json"
+
+  undo_shell_config
+  undo_login_shell
+  undo_git_accounts
+  undo_ssh_block
+  undo_windows_apps
+  undo_tools
+  exec 4<&-
+
+  step "Done"
+  ok "copies of everything changed: $(pretty "$SAVE_DIR")"
+  info "this terminal still has orbit loaded; open a new one to see the result"
+  info "to remove orbit itself: rm -rf ~/orbit   (to set it up again: ~/orbit/install.sh)"
+}
+
+main "$@"
