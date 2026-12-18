@@ -259,6 +259,7 @@ Skills load in the next `claude` session. Install without questions with `SKILL_
 | Open the current folder in Explorer | `explorer .` |
 | Git shortcuts | `gs` status, `ga` add, `gc` commit, `gp` push, `gl` pull, `gd` diff, `glog` history |
 | Reload the shell (after an install or `git pull`) | `orbit --reload` |
+| Check the whole setup (shell, prompt, font, git accounts, SSH logins, folder rules) | `orbit doctor` (`--offline` skips the SSH tests) |
 | Go to orbit | `orbit` |
 | Add something you skipped | `cd ~/orbit && ./install.sh`, then pick its number |
 
@@ -298,6 +299,7 @@ Set these before `./install.sh`, e.g. `YES=1 ./install.sh`:
 
 | Problem | Fix |
 |---|---|
+| Not sure what's wrong | run `orbit doctor`: it checks everything and prints a fix for each problem |
 | `Permission denied` running `./install.sh` | `bash install.sh` |
 | `bad interpreter: /bin/bash^M` | the script was edited in a Windows editor: `sed -i 's/\r$//' install.sh` |
 | `ORBIT_REPO still has the placeholder` | pass your repo: `ORBIT_REPO=https://github.com/<user>/orbit.git` (see [Install](#install)) |
@@ -353,6 +355,7 @@ VERSION, CHANGELOG.md, LICENSE     release info
 assets/                            logo (SVG), icon, social preview image
 zsh/zshrc                          shell config and git-account helpers
 bin/orbit-account                  `orbit account`: which git account each folder uses
+bin/orbit-doctor                   `orbit doctor`: read-only health check with fixes
 claude/skills_catalog.txt          Claude skills offered, by category and pack
 posh/orbit.omp.json                oh-my-posh theme
 windows/install_from_windows.ps1   copies orbit into WSL and runs install.sh

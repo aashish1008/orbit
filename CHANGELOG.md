@@ -13,6 +13,7 @@
 - Git accounts setup also asks for other folders per account (e.g. office repos on the Windows drive); pasted Windows paths are accepted
 - Re-running git accounts setup keeps folder rules added with `orbit account`, and now also removes old rules for folders with spaces in their path
 - `gclone` now uses the account from `orbit account` folder rules, not only each account's main folder (matters when two accounts share a server, e.g. two GitHub accounts)
+- New `orbit doctor`: a read-only check of orbit's links, shell, prompt, the Nerd Font on Windows, git, each git account (SSH key, SSH config, a live login test), folder rules and the repo you're in, with a fix for every problem. `--offline` skips the SSH tests
 - Shells that were already open (other tabs, herdr panes) show a one-time notice to type `orbit --reload` when orbit's shell config changes
 
 ## 1.0.2 (17/12/2026)
