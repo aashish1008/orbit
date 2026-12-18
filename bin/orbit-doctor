@@ -177,6 +177,13 @@ check_tools() {
     fi
   done
   if have claude; then
+    local sl="$SELF_DIR/../claude/statusline.py" conf="${XDG_CONFIG_HOME:-$HOME/.config}/orbit/claude-statusline.conf"
+    if python3 "$sl" --check 2>/dev/null; then
+      local t; t="$(sed -n 's/^theme=//p' "$conf" 2>/dev/null | head -1)"
+      ok "Claude status line: ${t:-gruvbox}"
+    else
+      warn "Claude status line isn't orbit's (or isn't set)"; fix "orbit claude-theme"
+    fi
     local plugins; plugins="$(claude plugin list 2>/dev/null)"
     local p
     for p in superpowers@superpowers-marketplace mattpocock-skills@mattpocock; do

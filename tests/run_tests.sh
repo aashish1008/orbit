@@ -116,7 +116,7 @@ expect_eq "gclone elsewhere leaves the URL alone" "git@github.com:acme/app.git" 
 
 section "orbit command (zsh)"
 out="$(HOME="$H" zsh -ic 'orbit --help' 2>&1)"
-for w in --reload account doctor; do expect_has "orbit --help lists $w" "$w" "$out"; done
+for w in --reload account doctor claude-theme; do expect_has "orbit --help lists $w" "$w" "$out"; done
 expect_fails "unknown orbit option fails" env HOME="$H" zsh -ic 'orbit --nope'
 out="$(HOME="$H" zsh -fic "alias orbit='cd ~/orbit'; source \$HOME/.zshrc; whence -w orbit" 2>&1)"
 expect_has "re-sourcing replaces the old orbit alias" "orbit: function" "$out"
@@ -148,6 +148,184 @@ HOME="$H" PATH="$STUB:/usr/bin:/bin" TTY_IN="$ANS" INSTALL_SH_NO_MAIN=1 ORBIT_DI
   bash -c 'source ./install.sh; setup_git_accounts' >/dev/null 2>&1
 expect_eq "re-running setup keeps orbit account rules" "pat@personal.test" "$(email_in "$H/Office Stuff/mine/r3")"
 expect_eq "re-running setup keeps extra folders" "pat@work.test" "$(email_in "$H/Office Stuff/r4")"
+
+section "Claude status line"
+SLH="$(mktemp -d)"; mkdir -p "$SLH/.config/orbit" "$SLH/feat-x-repo" "$SLH/plain"
+git -C "$SLH/feat-x-repo" init -q -b feat-x
+git -C "$SLH/feat-x-repo" -c user.name=T -c user.email=t@t.test commit -q --allow-empty -m init
+NOW="$(date +%s)"
+sl_input() {  # sl_input <dir> <transcript>: the fixture with placeholders filled in
+  sed -e "s|__DIR__|$1|g" -e "s|__TRANSCRIPT__|$2|" -e "s|__FIVE_RESET__|$((NOW + 8010))|" \
+      -e "s|__WEEK_RESET__|$((NOW + 300000))|" tests/fixtures/statusline_input.json
+}
+plain() { sed -e $'s/\e\\[[0-9;]*m//g'; }
+sl() { HOME="$SLH" XDG_CONFIG_HOME="$SLH/.config" python3 claude/statusline.py "$@"; }
+TR="$REPO/tests/fixtures/statusline_transcript.jsonl"
+out="$(sl_input "$SLH/feat-x-repo" "$TR" | sl 2>&1 | plain)"
+expect_has "status line shows the model" "Opus 5.5" "$out"
+expect_has "status line shows the folder" "feat-x-repo" "$out"
+expect_has "status line shows the branch" "feat-x" "$out"
+expect_has "status line shows the context" "18% (36k/200k)" "$out"
+expect_has "transcript totals count each message once (in)" "in 2.0k" "$out"
+expect_has "transcript totals count each message once (out)" "out 250" "$out"
+expect_has "status line shows the cost" "\$3.42" "$out"
+expect_has "status line shows the 5-hour limit" "5h 23%" "$out"
+expect_has "status line shows time to the 5-hour reset" "2h13m" "$out"
+expect_has "status line shows the weekly limit" "week 41%" "$out"
+touch "$SLH/feat-x-repo/new.txt"; git -C "$SLH/feat-x-repo" add new.txt
+out="$(sl_input "$SLH/feat-x-repo" "$TR" | sl 2>&1 | plain)"
+expect_has "status line marks a dirty branch" "feat-x*" "$out"
+printf 'currency=S$\nusd_rate=1.35\n' >"$SLH/.config/orbit/claude-statusline.conf"
+out="$(sl_input "$SLH/feat-x-repo" "$TR" | sl 2>&1 | plain)"
+expect_has "status line converts the cost with the conf rate" "S\$4.62" "$out"
+rm "$SLH/.config/orbit/claude-statusline.conf"
+out="$(printf '{"model":{"display_name":"Opus 5.5"}}' | sl 2>&1 | plain)"; rc=$?
+expect_eq "minimal input exits 0" "0" "$rc"
+expect_has "minimal input still shows the model" "Opus 5.5" "$out"
+expect_fails "minimal input prints no None" grep -q None <<<"$out"
+out="$(sl_input "$SLH/feat-x-repo" "$TR" | python3 -c 'import json,sys; d=json.load(sys.stdin); d.pop("rate_limits"); print(json.dumps(d))' | sl 2>&1 | plain)"
+expect_fails "no rate_limits hides the 5-hour part" grep -q '5h' <<<"$out"
+expect_fails "no rate_limits hides the weekly part" grep -q 'week' <<<"$out"
+out="$(sl_input "$SLH/feat-x-repo" "$SLH/missing.jsonl" | sl 2>&1 | plain)"
+expect_fails "missing transcript hides token totals" grep -q 'in [0-9]' <<<"$out"
+out="$(sl_input "$SLH/plain" "$TR" | sl 2>&1 | plain)"
+expect_fails "folder without git shows no branch" grep -q $'\ue725' <<<"$out"
+out="$(printf 'not json' | sl 2>&1)"; rc=$?
+expect_eq "garbage input exits 0" "0" "$rc"
+expect_eq "garbage input prints Claude" "Claude" "$out"
+out="$(sl --demo warning 2>&1)"
+expect_has "demo warning shows 91% in red" $'\e[38;2;251;73;52m91%' "$out"
+
+for t in boxed pills table gauge; do
+  out="$(sl --theme "$t" --demo normal 2>&1 | plain)"; rc=$?
+  expect_eq "theme $t exits 0" "0" "$rc"
+  expect_has "theme $t shows the model" "Opus 5.5" "$out"
+  expect_has "theme $t shows the cost" "\$3.42" "$out"
+done
+out="$(sl --theme boxed --demo normal | plain)"
+expect_eq "boxed theme draws a three-line card" "╭ │ ╰" "$(python3 -c 'import sys; print(" ".join(l[:1] for l in sys.stdin.read().splitlines()))' <<<"$out")"
+widths() { python3 -c 'import sys; print(" ".join(str(len(l)) for l in sys.stdin.read().splitlines()))'; }
+w="$(sl --theme boxed --demo normal | plain | widths)"
+expect_eq "boxed card lines are the same width" "${w%% *} ${w%% *} ${w%% *}" "$w"
+w="$(printf '{"model":{"display_name":"Opus 5.5"},"cost":{"total_cost_usd":1}}' | sl --theme boxed | plain | widths)"
+expect_eq "boxed card with little data keeps its width" "${w%% *} ${w%% *}" "$w"
+out="$(sl --theme table --demo normal | plain)"
+expect_eq "table theme has a label row and a value row" "2 MODEL" "$(wc -l <<<"$out" | tr -d ' ') $(head -1 <<<"$out" | awk '{print $1}')"
+expect_has "table theme labels the context column" "CONTEXT" "$(head -1 <<<"$out")"
+out="$(sl_input "$SLH/feat-x-repo" "$TR" | python3 -c 'import json,sys; d=json.load(sys.stdin); d.pop("rate_limits"); print(json.dumps(d))' | sl --theme table | plain)"
+expect_has "table theme without limits still has its columns" "MODEL" "$out"
+expect_fails "table theme drops the 5-hour column without limits" grep -q '5-HOUR' <<<"$out"
+expect_has "gauge theme turns red when nearly full" $'\e[38;2;251;73;52m\u25b0' "$(sl --theme gauge --demo warning | sed -n 2p)"
+out="$(sl --theme nope --demo normal 2>&1 | plain)"; rc=$?
+expect_eq "unknown theme exits 0" "0" "$rc"
+expect_has "unknown theme falls back to gruvbox" "week 41%" "$out"
+
+section "Claude status line: pick and install"
+SLH="$(mktemp -d)"; mkdir -p "$SLH/.config/orbit" "$SLH/.claude"
+printf 'currency=S$\n' >"$SLH/.config/orbit/claude-statusline.conf"
+out="$(sl --list | plain)"
+expect_has "--list numbers the first theme" "1) gruvbox" "$out"
+expect_has "--list numbers the last theme" "5) gauge" "$out"
+expect_has "--list shows a preview" "Opus 5.5" "$out"
+sl --set 3 >/dev/null
+expect_has "--set by number saves the theme" "theme=pills" "$(cat "$SLH/.config/orbit/claude-statusline.conf")"
+expect_has "--set keeps other settings" "currency=S\$" "$(cat "$SLH/.config/orbit/claude-statusline.conf")"
+sl --set table >/dev/null
+expect_has "--set by name saves the theme" "theme=table" "$(cat "$SLH/.config/orbit/claude-statusline.conf")"
+sl --set nope >/dev/null 2>&1; rc=$?
+expect_eq "--set rejects an unknown theme" "2" "$rc"
+sl --check >/dev/null 2>&1; rc=$?
+expect_eq "--check fails before install" "1" "$rc"
+printf '{\n  // my settings\n  "model": "opus",\n  "statusLine": {"type": "command", "command": "other"}\n}\n' >"$SLH/.claude/settings.json"
+sl --install >/dev/null
+settings="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["model"], d["statusLine"]["command"])' "$SLH/.claude/settings.json" 2>&1)"
+expect_eq "--install sets orbit's command and keeps other settings" "opus python3 ~/orbit/claude/statusline.py" "$settings"
+expect_eq "--install backs up settings.json first" "1" "$(find "$SLH/.claude" -name 'settings.json.bak.*' | wc -l | tr -d ' ')"
+out="$(sl --install)"
+expect_has "--install again says it's already set" "already set" "$out"
+expect_eq "--install again makes no new backup" "1" "$(find "$SLH/.claude" -name 'settings.json.bak.*' | wc -l | tr -d ' ')"
+check "--check passes after install" sl --check
+SLH="$(mktemp -d)"; sl --install >/dev/null
+check "--install creates settings.json when missing" test -f "$SLH/.claude/settings.json"
+
+section "Claude status line: installer, orbit claude-theme, doctor"
+CSTUB="$(mktemp -d)"; printf '#!/bin/sh\nexit 0\n' >"$CSTUB/claude"; chmod +x "$CSTUB/claude"
+H="$(new_home)"; cp zsh/zshrc "$H/.zshrc"
+inst() {  # inst <env assignments…>: choose_claude_theme + install_claude_statusline in $H
+  env HOME="$H" XDG_CONFIG_HOME="$H/.config" PATH="$CSTUB:$PATH" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" "$@" \
+    bash -c 'source ./install.sh; choose_claude_theme; install_claude_statusline'
+}
+conf_theme() { grep '^theme=' "$H/.config/orbit/claude-statusline.conf" 2>/dev/null; }
+inst CLAUDE_THEME=gauge >/dev/null 2>&1; rc=$?
+expect_eq "installer step succeeds" "0" "$rc"
+expect_eq "CLAUDE_THEME picks the theme" "theme=gauge" "$(conf_theme)"
+check "installer sets the status line in Claude Code" env HOME="$H" python3 claude/statusline.py --check
+printf '%s\n' 9 2 >"$ANS"
+out="$(inst TTY_IN="$ANS" 2>&1)"
+expect_eq "menu answer picks the theme (after a wrong number)" "theme=boxed" "$(conf_theme)"
+expect_has "menu shows the previews" "5) gauge" "$(plain <<<"$out")"
+expect_has "menu rejects a number out of range" "isn't one of 1-5" "$(plain <<<"$out")"
+inst YES=1 >/dev/null 2>&1
+expect_eq "unattended re-run keeps the chosen theme" "theme=boxed" "$(conf_theme)"
+H2="$(new_home)"; env HOME="$H2" XDG_CONFIG_HOME="$H2/.config" PATH="$CSTUB:$PATH" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" YES=1 \
+  bash -c 'source ./install.sh; choose_claude_theme; install_claude_statusline' >/dev/null 2>&1
+expect_eq "unattended first install uses gruvbox" "theme=gruvbox" "$(grep '^theme=' "$H2/.config/orbit/claude-statusline.conf")"
+out="$(env HOME="$H" PATH="/usr/bin:/bin" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" CLAUDE_THEME=1 \
+  bash -c 'source ./install.sh; choose_claude_theme; install_claude_statusline' 2>&1)"; rc=$?
+expect_eq "installer step fails without Claude Code" "1" "$rc"
+expect_has "and says what to pick" "pick" "$(plain <<<"$out")"
+env HOME="$H" XDG_CONFIG_HOME="$H/.config" zsh -ic 'orbit claude-theme 4' >/dev/null 2>&1
+expect_eq "orbit claude-theme N switches the theme" "theme=table" "$(conf_theme)"
+printf '%s\n' x 3 >"$ANS"
+env HOME="$H" XDG_CONFIG_HOME="$H/.config" zsh -ic 'orbit claude-theme' <"$ANS" >/dev/null 2>&1
+expect_eq "orbit claude-theme asks and switches" "theme=pills" "$(conf_theme)"
+H3="$(new_home)"
+out="$(cd "$H3" && HOME="$H3" PATH="$CSTUB:$PATH" bash "$REPO/bin/orbit-doctor" --offline 2>&1 | plain)"
+expect_has "doctor warns when the status line isn't set" "Claude status line isn't orbit's" "$out"
+expect_has "doctor gives the fix" "orbit claude-theme" "$out"
+out="$(cd "$H" && HOME="$H" XDG_CONFIG_HOME="$H/.config" PATH="$CSTUB:$PATH" bash "$REPO/bin/orbit-doctor" --offline 2>&1 | plain)"
+expect_has "doctor shows the theme in use" "Claude status line: pills" "$out"
+
+section "Claude status line: review fixes"
+SLH="$(mktemp -d)"; mkdir -p "$SLH/repo" "$SLH/.claude" "$SLH/bin"
+git -C "$SLH/repo" init -q -b main; git -C "$SLH/repo" -c user.name=T -c user.email=t@t.test commit -q --allow-empty -m init
+REALGIT="$(command -v git)"
+# shellcheck disable=SC2016  # $* and $@ belong to the stub script, not this one
+printf '#!/bin/sh\necho "$*" >>"%s/git.log"\ncase "$*" in *status*) [ -n "$SLOW_STATUS" ] && sleep 3;; esac\nexec "%s" "$@"\n' "$SLH" "$REALGIT" >"$SLH/bin/git"
+chmod +x "$SLH/bin/git"
+printf '{"model":{"display_name":"Opus 5.5"},"workspace":{"current_dir":"%s"}}' "$SLH/repo" >"$SLH/in.json"
+HOME="$SLH" PATH="$SLH/bin:$PATH" python3 claude/statusline.py <"$SLH/in.json" >/dev/null
+expect_fails "status line git calls never take git's index lock" grep -v -- '--no-optional-locks' "$SLH/git.log"
+out="$(HOME="$SLH" SLOW_STATUS=1 PATH="$SLH/bin:$PATH" python3 claude/statusline.py <"$SLH/in.json" | plain)"
+expect_has "a slow git status still shows the branch" "main" "$out"
+# a transcript read in tiny chunks gives the same totals, with ids split across chunks
+out="$(sl_input "$SLH/repo" "$TR" | HOME="$SLH" XDG_CACHE_HOME="$SLH/cache" ORBIT_STATUSLINE_CHUNK=150 python3 claude/statusline.py | plain)"
+expect_has "chunked transcript reading counts each message once" "in 2.0k" "$out"
+cache="$(find "$SLH/cache" -name 'statusline-*.json' | head -1)"
+expect_eq "chunked reading saves its progress to the end" "$(wc -c <"$TR" | tr -d ' ')" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["offset"])' "$cache")"
+before="$(stat -c %Y.%s "$cache")"; sleep 1.1
+sl_input "$SLH/repo" "$TR" | HOME="$SLH" XDG_CACHE_HOME="$SLH/cache" python3 claude/statusline.py >/dev/null
+expect_eq "nothing new in the transcript: the cache isn't rewritten" "$before" "$(stat -c %Y.%s "$cache")"
+echo '[1,2]' >"$cache"
+out="$(sl_input "$SLH/repo" "$TR" | HOME="$SLH" XDG_CACHE_HOME="$SLH/cache" python3 claude/statusline.py | plain)"
+expect_has "a cache of the wrong shape is rebuilt" "in 2.0k" "$out"
+printf '{ "model": "opus", oops }\n' >"$SLH/.claude/settings.json"
+out="$(HOME="$SLH" python3 claude/statusline.py --install 2>&1)"; rc=$?
+expect_eq "--install on a broken settings.json exits 1" "1" "$rc"
+expect_has "and names the file" "settings.json" "$out"
+expect_has "and says what to do" "fix or remove it" "$out"
+expect_fails "and prints no traceback" grep -q Traceback <<<"$out"
+echo '[]' >"$SLH/.claude/settings.json"
+out="$(HOME="$SLH" python3 claude/statusline.py --install 2>&1)"; rc=$?
+expect_eq "--install on a settings.json that isn't an object exits 1" "1 no-traceback" "$rc $(grep -q Traceback <<<"$out" && echo traceback || echo no-traceback)"
+for t in gruvbox boxed pills table gauge; do
+  out="$(COLUMNS=60 sl --theme "$t" --demo warning | plain)"
+  widest="$(python3 -c 'import sys; print(max(len(l) for l in sys.stdin.read().splitlines()))' <<<"$out")"
+  expect_eq "theme $t fits a 60-column terminal" "yes" "$( ((widest <= 56)) && echo yes || echo "no ($widest)")"
+  expect_has "theme $t keeps the weekly limit when narrow" "86%" "$out"
+done
+out="$(COLUMNS=200 sl --demo normal | plain)"
+expect_has "wide terminals keep everything" "in 1.2M" "$out"
 
 # ---------------------------------------------------------------------------------
 printf '\n%d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIPPED"

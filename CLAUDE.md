@@ -17,7 +17,8 @@ whoever edits the repo.
 ```
 install.sh                         the installer (all logic lives here)
 zsh/zshrc                          linked to ~/.zshrc; aliases, gclone/gwho/gaccounts, ssh-agent,
-                                   the `orbit` command (`orbit`, `orbit --reload`, `orbit account`, `orbit doctor`, `orbit --help`)
+                                   the `orbit` command (`orbit`, `orbit --reload`, `orbit account`, `orbit doctor`,
+                                   `orbit claude-theme`, `orbit --help`)
 bin/orbit-account                  folder → git account rules (includeIf); used by `orbit account` and install.sh
 bin/orbit-doctor                   `orbit doctor`: read-only checks; ✗ = broken (exit 1), ! = warning, each with a fix
 tests/run_tests.sh                 the test suite (temp HOMEs only); run locally and in CI
@@ -26,6 +27,7 @@ posh/orbit.omp.json                oh-my-posh theme, linked to ~/.config/posh/or
 windows/install_nerd_font.ps1      per-user font install on Windows (no admin)
 windows/configure_windows_apps.py  edits Windows Terminal + VS Code settings.json (JSONC-safe)
 claude/skills_catalog.txt          Claude skills offered by the claude_skills component (category|pack|skill|desc)
+claude/statusline.py               Claude Code status line: 5 themes, --list/--set/--install/--check; conf in ~/.config/orbit
 windows/install_from_windows.ps1   launcher target: copies the repo into WSL ~/orbit, runs install.sh
 Install-Orbit.cmd                  double-click launcher for Windows
 assets/                            logo SVGs (text converted to paths) and social preview PNG
@@ -60,13 +62,13 @@ WSL (they show "will be skipped: not on WSL").
 current order and the reasons:
 
 ```
-git → git_accounts → zsh → nerd_font → oh_my_posh → vscode → windows_apps → miniconda → zoxide → herdr → claude_code → claude_skills
+git → git_accounts → zsh → nerd_font → oh_my_posh → vscode → windows_apps → miniconda → zoxide → herdr → claude_code → claude_skills → claude_statusline
 ```
 
 - `git_accounts` needs git and asks its questions early, so the rest runs unattended.
 - `oh_my_posh` needs the font for icons.
 - `windows_apps` sets Windows Terminal **and** VS Code to the font, so it needs `nerd_font` and `vscode`.
-- `claude_skills` installs Claude Code plugins, so it needs `claude_code`.
+- `claude_skills` installs Claude Code plugins, and `claude_statusline` sets Claude Code's status line, so both need `claude_code`.
 
 ### Adding or reordering a component
 

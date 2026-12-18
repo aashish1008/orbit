@@ -115,21 +115,38 @@ alias cl='claude'
 #   orbit --reload   restart this shell with the latest orbit config
 #   orbit account    which git account this folder uses; `orbit account <label>` sets it
 #   orbit doctor     check the whole setup and say how to fix problems (read-only)
+#   orbit claude-theme   pick the Claude Code status line design; `orbit claude-theme 3` switches to #3
 #   orbit --help     show this help
 # Shells from orbit 1.0.x had `alias orbit='cd ~/orbit'`; drop it, or re-sourcing
 # this file fails to parse and `orbit --reload` turns into `cd ~/orbit --reload`.
 unalias orbit 2>/dev/null
+_orbit_claude_theme() {
+  local sl="$HOME/orbit/claude/statusline.py" pick="${1:-}"
+  if [[ -z "$pick" ]]; then
+    python3 "$sl" --list || return 1
+    while true; do
+      printf '  Which one? (1-5): '
+      read -r pick || return 1
+      [[ "$pick" == [1-5] ]] && break
+      print -u2 "  '$pick' isn't one of 1-5"
+    done
+  fi
+  python3 "$sl" --set "$pick" && python3 "$sl" --install >/dev/null \
+    && print "  The status line updates on Claude Code's next refresh (or start a new claude session)."
+}
 orbit() {
   case "${1:-}" in
     "")           cd "$HOME/orbit" ;;
     -r|--reload)  exec zsh ;;
     account)      shift; bash "$HOME/orbit/bin/orbit-account" "$@" ;;
     doctor)       shift; bash "$HOME/orbit/bin/orbit-doctor" "$@" ;;
-    -h|--help)    print "usage: orbit [--reload | account … | doctor | --help]"
+    claude-theme) shift; _orbit_claude_theme "$@" ;;
+    -h|--help)    print "usage: orbit [--reload | account … | doctor | claude-theme [N] | --help]"
                   print "  orbit            go to ~/orbit"
                   print "  orbit --reload   restart this shell with the latest orbit config"
                   print "  orbit account    which git account this folder uses (orbit account --help)"
-                  print "  orbit doctor     check the setup and say how to fix problems" ;;
+                  print "  orbit doctor     check the setup and say how to fix problems"
+                  print "  orbit claude-theme   pick the Claude Code status line design (1-5)" ;;
     *)            print -u2 "orbit: unknown option '$1' (see: orbit --help)"; return 1 ;;
   esac
 }
