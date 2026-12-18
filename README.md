@@ -137,8 +137,9 @@ Extract the zip and double-click **`Install-Orbit.cmd`**. It copies orbit into `
    - For Azure DevOps, go to **User settings → SSH public keys → New Key**.
 5. **Claude skills** (if picked): a list of every skill, grouped by category (AI engineering, planning, system design, git, testing, productivity), then which packs to install: `1 2`, `all` or `none`.
 6. **Claude status line** (if picked): the five designs with sample numbers, then `Which one? (1-5)`.
-7. **Progress:** big downloads show a progress bar, and slow steps show a spinner with a timer.
-8. **Summary:** ✓ installed, ✗ failed, – not selected.
+7. **Changed your mind?** At any question, **Ctrl+Q** (or typing `q`) quits and shows what was done so far. At an item's own questions (skill packs, status line design, git accounts), typing `s` skips just that item and the install carries on with the rest. Ctrl+C while something installs also stops cleanly.
+8. **Progress:** big downloads show a progress bar, and slow steps show a spinner with a timer.
+9. **Summary:** ✓ installed, ✗ failed, – not selected or skipped.
 
 ---
 

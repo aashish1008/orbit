@@ -103,9 +103,13 @@ users type**. Grep the README for `pick` and fix every reference.
   user file without a backup. `windows/configure_windows_apps.py` does the
   same for settings.json.
 - **Prompts must be visible and validated.** Read answers from the terminal
-  fd (`3` in git accounts, `4` in menus, opened from `${TTY_IN:-/dev/tty}`),
-  print the prompt with `printf` (not `read -p`), and loop until the input is
-  valid (`ask … <validator>`). Required answers can't be blank.
+  fd (`3` in git accounts, `4` in menus, opened from `${TTY_IN:-/dev/tty}`)
+  with `read_answer VAR FD`, never `read -r -u` directly: it gives every
+  question Ctrl+Q / `q` to quit and, where `ANSWER_CAN_SKIP=1` (inside
+  `run_step` and item choosers), `s` to skip (returns 2, sets `ORBIT_SKIP`).
+  Print the prompt with `printf` (not `read -p`), and loop until the input
+  is valid (`ask … <validator>`). Required answers can't be blank. Ask every
+  question of a step before writing anything, so skip and quit change nothing.
 - **Windows interop goes through WSL.** Use `powershell.exe`, `winget`,
   `clip.exe`, `explorer.exe` and `wslpath`. Guard every Windows step with
   `[[ "$WIN_OK" == 1 ]]`, so `SKIP_WINDOWS=1` and non-WSL Linux still work.

@@ -125,8 +125,9 @@ _orbit_claude_theme() {
   if [[ -z "$pick" ]]; then
     python3 "$sl" --list || return 1
     while true; do
-      printf '  Which one? (1-5): '
+      printf '  Which one? (1-5, q to cancel): '
       read -r pick || return 1
+      [[ "${pick:l}" == (q|quit) ]] && { print "  Cancelled; nothing changed."; return 0; }
       [[ "$pick" == [1-5] ]] && break
       print -u2 "  '$pick' isn't one of 1-5"
     done

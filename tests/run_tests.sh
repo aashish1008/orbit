@@ -280,6 +280,10 @@ expect_eq "orbit claude-theme N switches the theme" "theme=table" "$(conf_theme)
 printf '%s\n' x 3 >"$ANS"
 env HOME="$H" XDG_CONFIG_HOME="$H/.config" zsh -ic 'orbit claude-theme' <"$ANS" >/dev/null 2>&1
 expect_eq "orbit claude-theme asks and switches" "theme=pills" "$(conf_theme)"
+printf '%s\n' q >"$ANS"
+out="$(env HOME="$H" XDG_CONFIG_HOME="$H/.config" zsh -ic 'orbit claude-theme' <"$ANS" 2>&1)"
+expect_has "orbit claude-theme: q cancels" "Cancelled" "$out"
+expect_eq "orbit claude-theme: cancelling changes nothing" "theme=pills" "$(conf_theme)"
 H3="$(new_home)"
 out="$(cd "$H3" && HOME="$H3" PATH="$CSTUB:$PATH" bash "$REPO/bin/orbit-doctor" --offline 2>&1 | plain)"
 expect_has "doctor warns when the status line isn't set" "Claude status line isn't orbit's" "$out"
