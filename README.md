@@ -356,6 +356,7 @@ assets/                            logo (SVG), icon, social preview image
 zsh/zshrc                          shell config and git-account helpers
 bin/orbit-account                  `orbit account`: which git account each folder uses
 bin/orbit-doctor                   `orbit doctor`: read-only health check with fixes
+tests/run_tests.sh                 test suite (also runs on GitHub for every push)
 claude/skills_catalog.txt          Claude skills offered, by category and pack
 posh/orbit.omp.json                oh-my-posh theme
 windows/install_from_windows.ps1   copies orbit into WSL and runs install.sh

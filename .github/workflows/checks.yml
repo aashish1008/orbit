@@ -1,0 +1,40 @@
+name: checks
+
+# Runs tests/run_tests.sh (lint, syntax, prompt theme, orbit account, gclone,
+# orbit doctor and a scripted git-accounts install) on every push and pull request.
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install zsh and shellcheck
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zsh shellcheck
+
+      - name: Install oh-my-posh
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL --retry 3 -o "$HOME/.local/bin/oh-my-posh" \
+            https://github.com/JanDeDobbeleer/oh-my-posh/releases/latest/download/posh-linux-amd64
+          chmod +x "$HOME/.local/bin/oh-my-posh"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Versions
+        run: |
+          bash --version | head -1
+          zsh --version
+          shellcheck --version | sed -n 2p
+          oh-my-posh version
+
+      - name: Run tests
+        run: bash tests/run_tests.sh
