@@ -53,18 +53,19 @@ if [[ -z "$SSH_AUTH_SOCK" ]] || { ssh-add -l >/dev/null 2>&1; [[ $? -eq 2 ]]; };
 fi
 
 # ---------- git accounts ---------------------------------------------------------
-# gclone <url> [dir]: clone with the account that owns the current folder.
-# (git's per-folder config only kicks in after a repo exists, so clone needs help.)
+# gclone <url> [dir]: clone with the account this folder uses (its main folder or
+# any folder rule from `orbit account`). git's per-folder identity only kicks in
+# once a repo exists, so the clone itself needs the right SSH host alias.
 gclone() {
   local url="$1"; shift
-  local f="$HOME/.config/git/accounts" label name email host alias folder key settings
-  if [[ -f "$f" ]]; then
-    while IFS='|' read -r label name email host alias folder key settings; do
-      if [[ -n "$folder" && "$alias" != "$host" && "$PWD/" == "$folder/"* ]]; then
-        url="${url/git@$host:/git@$alias:}"
-        url="${url/https:\/\/$host\//git@$alias:}"
-        print -P "%F{#928374}using git account: $label%f"
-      fi
+  local f="$HOME/.config/git/accounts" want label name email host alias rest
+  want="$(bash "$HOME/orbit/bin/orbit-account" --label 2>/dev/null)"
+  if [[ -n "$want" && -f "$f" ]]; then
+    while IFS='|' read -r label name email host alias rest; do
+      [[ "$label" == "$want" && -n "$alias" && "$alias" != "$host" ]] || continue
+      url="${url/git@$host:/git@$alias:}"
+      url="${url/https:\/\/$host\//git@$alias:}"
+      print -P "%F{#928374}using git account: $label%f"
     done <"$f"
   fi
   git clone "$url" "$@"

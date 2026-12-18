@@ -9,6 +9,7 @@
 #   orbit account --remove [folder]  remove the rule for a folder
 #   orbit account --resync           (installer) tidy and re-sort the rules
 #   orbit account --dump             (installer) print the rules as folder|label
+#   orbit account --label [folder]   (scripts) print just the label that applies to a folder
 #   orbit account --restore          (installer) replace all rules with folder|label lines from stdin
 #
 # How it works: each rule is a git `includeIf "gitdir:<folder>/"` entry in
@@ -246,6 +247,7 @@ main() {
     -r|--remove)   cmd_remove "${2:-}" ;;
     --resync)      cmd_resync ;;
     --dump)        current_entries ;;
+    --label)       effective "$(resolve_dir "${2:-}")" && printf '%s\n' "$EFF_LABEL" ;;
     --restore)     cmd_restore ;;
     -*)            err "unknown option '$1'"; usage >&2; exit 1 ;;
     *)             cmd_set "$1" "${2:-}" ;;

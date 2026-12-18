@@ -141,8 +141,9 @@ label|name|email|host|alias|folder|keyfile|settings_url
   same host get an alias (`github-<label>`) plus `url.insteadOf` rewrites.
 - GitHub goes over `ssh.github.com:443` (works behind firewalls that block
   port 22). Azure DevOps uses RSA keys.
-- `gclone` in `zsh/zshrc` reads the same file. If you change the format,
-  update both, and keep reading old lines.
+- `gclone` in `zsh/zshrc` reads the same file, and asks `orbit-account --label`
+  which account the current folder uses. If you change the format, update
+  both, and keep reading old lines.
 - Private keys never leave `~/.ssh` and are never printed or committed.
 
 ## Claude skills
