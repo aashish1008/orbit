@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -306,8 +307,126 @@ def theme_gruvbox(s: Stats) -> list[str]:
     return [SEP.join(top)] + ([SEP.join(bottom)] if bottom else [])
 
 
+def vis_len(text: str) -> int:
+    return len(re.sub(r"\x1b\[[0-9;]*m", "", text))
+
+
+DOT = fg(GRAY, " \u00b7 ")
+
+
+def limit_parts(s: Stats, short: bool = False) -> list[tuple[str, float, str]]:
+    """(label, percent, when) for each rate-limit window that has data."""
+    parts = []
+    if s.five_pct is not None:
+        parts.append(("5h", s.five_pct, fmt_left(s.five_reset) if s.five_reset else ""))
+    if s.week_pct is not None:
+        parts.append(("wk" if short else "week", s.week_pct, fmt_day(s.week_reset) if s.week_reset else ""))
+    return parts
+
+
+def theme_boxed(s: Stats) -> list[str]:
+    left = [fg(YELLOW, s.model)] + ([fg(AQUA, s.folder)] if s.folder else []) \
+        + ([fg(YELLOW, f"{ICON_BRANCH} {branch_text(s)}")] if s.branch else [])
+    head = DOT.join(left)
+    cost = fg(ORANGE, fmt_cost(s)) if s.cost is not None else ""
+    gauges = []
+    if s.ctx_pct is not None:
+        gauges.append(fg(FG, "ctx ") + bar(s.ctx_pct) + " " + fmt_pct(s.ctx_pct))
+    for label, pct, when in limit_parts(s, short=True):
+        gauges.append(fg(FG, f"{label} ") + bar(pct) + " " + fmt_pct(pct) + (fg(GRAY, f" {when}") if when else ""))
+    middle = "   ".join(gauges)
+    foot = ""
+    if s.tok_in is not None:
+        out = s.tok_out or 0
+        foot = DOT.join([fg(GREEN, f"in {fmt_tokens(s.tok_in)}"), fg(PURPLE, f"out {fmt_tokens(out)}"),
+                         fg(YELLOW, f"total {fmt_tokens(s.tok_in + out)}")])
+    width = max(vis_len(head) + vis_len(cost) + 7, vis_len(middle) + 4, vis_len(foot) + 5, 30)
+    line = lambda n: fg(GRAY, "\u2500" * max(1, n))  # noqa: E731
+    top = fg(GRAY, "\u256d ") + head + " " + line(width - vis_len(head) - vis_len(cost) - 6) \
+        + (" " + cost if cost else fg(GRAY, "\u2500")) + fg(GRAY, " \u256e")
+    lines = [top]
+    if middle:
+        lines.append(fg(GRAY, "\u2502 ") + middle + " " * (width - vis_len(middle) - 4) + fg(GRAY, " \u2502"))
+    bottom_fill = width - vis_len(foot) - (4 if foot else 3)
+    lines.append(fg(GRAY, "\u2570 ") + foot + (" " if foot else "") + line(bottom_fill) + fg(GRAY, "\u256f"))
+    return lines
+
+
+def pill(text: str, colour: str, background: str = PILL_BG) -> str:
+    r, g, b = _rgb(background)
+    cap = lambda ch: f"\x1b[38;2;{r};{g};{b}m{ch}{RESET}"  # noqa: E731
+    return cap("\ue0b6") + bg(background, colour, text) + cap("\ue0b4")
+
+
+def theme_pills(s: Stats) -> list[str]:
+    pills = [pill(s.model, YELLOW)]
+    if s.folder:
+        pills.append(pill(f"{ICON_FOLDER} {s.folder}", AQUA))
+    if s.branch:
+        pills.append(pill(f"{ICON_BRANCH} {branch_text(s)}", YELLOW))
+    if s.ctx_pct is not None:
+        pills.append(pill(f"ctx {s.ctx_pct:.0f}%", DARK, pct_colour(s.ctx_pct)))
+    for label, pct, when in limit_parts(s, short=True):
+        pills.append(pill(f"{label} {pct:.0f}%" + (f" \u00b7 {when}" if when else ""), DARK, pct_colour(pct)))
+    if s.tok_in is not None:
+        pills.append(pill(f"\u03a3 {fmt_tokens(s.tok_in + (s.tok_out or 0))}", PURPLE))
+    if s.cost is not None:
+        pills.append(pill(fmt_cost(s), ORANGE))
+    return [" ".join(pills)]
+
+
+def theme_table(s: Stats) -> list[str]:
+    cols: list[tuple[str, str]] = [("MODEL", fg(YELLOW, s.model))]
+    if s.folder:
+        cols.append(("REPO", fg(AQUA, s.folder)))
+    if s.branch:
+        cols.append(("BRANCH", fg(YELLOW, branch_text(s))))
+    if s.ctx_pct is not None:
+        cols.append(("CONTEXT", fmt_pct(s.ctx_pct) + (fg(GRAY, f" {fmt_tokens(s.ctx_used)}") if s.ctx_used is not None else "")))
+    if s.tok_in is not None:
+        cols.append(("TOKENS IN / OUT", fg(GREEN, fmt_tokens(s.tok_in)) + fg(GRAY, " / ") + fg(PURPLE, fmt_tokens(s.tok_out or 0))))
+    if s.cost is not None:
+        cols.append(("COST", fg(ORANGE, fmt_cost(s))))
+    for label, pct, when in limit_parts(s):
+        cols.append(("5-HOUR" if label == "5h" else "WEEKLY", fmt_pct(pct) + (fg(GRAY, f" {when}") if when else "")))
+    labels, values = [], []
+    for label, value in cols:
+        w = max(len(label), vis_len(value)) + 3
+        labels.append(fg(GRAY, label.ljust(w)))
+        values.append(value + " " * (w - vis_len(value)))
+    return ["".join(labels).rstrip(), "".join(values).rstrip()]
+
+
+def gauge(p: float, cells: int = 10) -> str:
+    """Filled cells take the colour of the level they stand for: green, then yellow, then red."""
+    filled = max(0, min(cells, round(p / 100 * cells)))
+    return "".join(fg(pct_colour((i + 1) * 100 / cells - 1), "\u25b0") for i in range(filled)) \
+        + fg(GRAY, "\u25b1" * (cells - filled))
+
+
+def theme_gauge(s: Stats) -> list[str]:
+    top = [fg(YELLOW, s.model)] + ([fg(AQUA, s.folder)] if s.folder else []) \
+        + ([fg(YELLOW, f"{ICON_BRANCH} {branch_text(s)}")] if s.branch else [])
+    if s.tok_in is not None:
+        out = s.tok_out or 0
+        top.append(fg(GREEN, f"\u2191{fmt_tokens(s.tok_in)}") + " " + fg(PURPLE, f"\u2193{fmt_tokens(out)}") + " "
+                   + fg(YELLOW, f"\u03a3{fmt_tokens(s.tok_in + out)}"))
+    if s.cost is not None:
+        top.append(fg(ORANGE, fmt_cost(s)))
+    gauges = []
+    if s.ctx_pct is not None:
+        gauges.append(fg(GRAY, "ctx ") + gauge(s.ctx_pct) + " " + fmt_pct(s.ctx_pct))
+    for label, pct, when in limit_parts(s, short=True):
+        gauges.append(fg(GRAY, f"{label} ") + gauge(pct) + " " + fmt_pct(pct) + (fg(GRAY, f" {when}") if when else ""))
+    return [DOT.join(top)] + (["   ".join(gauges)] if gauges else [])
+
+
 THEMES: dict[str, Callable[[Stats], list[str]]] = {
     "gruvbox": theme_gruvbox,
+    "boxed": theme_boxed,
+    "pills": theme_pills,
+    "table": theme_table,
+    "gauge": theme_gauge,
 }
 
 

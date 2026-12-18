@@ -196,6 +196,30 @@ expect_eq "garbage input prints Claude" "Claude" "$out"
 out="$(sl --demo warning 2>&1)"
 expect_has "demo warning shows 91% in red" $'\e[38;2;251;73;52m91%' "$out"
 
+for t in boxed pills table gauge; do
+  out="$(sl --theme "$t" --demo normal 2>&1 | plain)"; rc=$?
+  expect_eq "theme $t exits 0" "0" "$rc"
+  expect_has "theme $t shows the model" "Opus 5.5" "$out"
+  expect_has "theme $t shows the cost" "\$3.42" "$out"
+done
+out="$(sl --theme boxed --demo normal | plain)"
+expect_eq "boxed theme draws a three-line card" "╭ │ ╰" "$(python3 -c 'import sys; print(" ".join(l[:1] for l in sys.stdin.read().splitlines()))' <<<"$out")"
+widths() { python3 -c 'import sys; print(" ".join(str(len(l)) for l in sys.stdin.read().splitlines()))'; }
+w="$(sl --theme boxed --demo normal | plain | widths)"
+expect_eq "boxed card lines are the same width" "${w%% *} ${w%% *} ${w%% *}" "$w"
+w="$(printf '{"model":{"display_name":"Opus 5.5"},"cost":{"total_cost_usd":1}}' | sl --theme boxed | plain | widths)"
+expect_eq "boxed card with little data keeps its width" "${w%% *} ${w%% *}" "$w"
+out="$(sl --theme table --demo normal | plain)"
+expect_eq "table theme has a label row and a value row" "2 MODEL" "$(wc -l <<<"$out" | tr -d ' ') $(head -1 <<<"$out" | awk '{print $1}')"
+expect_has "table theme labels the context column" "CONTEXT" "$(head -1 <<<"$out")"
+out="$(sl_input "$SLH/feat-x-repo" "$TR" | python3 -c 'import json,sys; d=json.load(sys.stdin); d.pop("rate_limits"); print(json.dumps(d))' | sl --theme table | plain)"
+expect_has "table theme without limits still has its columns" "MODEL" "$out"
+expect_fails "table theme drops the 5-hour column without limits" grep -q '5-HOUR' <<<"$out"
+expect_has "gauge theme turns red when nearly full" $'\e[38;2;251;73;52m\u25b0' "$(sl --theme gauge --demo warning | sed -n 2p)"
+out="$(sl --theme nope --demo normal 2>&1 | plain)"; rc=$?
+expect_eq "unknown theme exits 0" "0" "$rc"
+expect_has "unknown theme falls back to gruvbox" "week 41%" "$out"
+
 # ---------------------------------------------------------------------------------
 printf '\n%d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIPPED"
 ((FAIL == 0))
