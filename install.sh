@@ -59,6 +59,7 @@ ORBIT_SKIP=0                  # set by read_answer when the user typed s
 ANSWER_CAN_SKIP=0             # 1 where s means "skip this item"
 INSTALL_STARTED=0
 TTY_SAVED=""
+SPIN_PID=""; SPIN_LOG=""
 
 # Switch off the terminal's XON/XOFF while orbit runs, so Ctrl+Q reaches it
 # (otherwise the terminal swallows it as "resume output"). Restored on exit.
@@ -67,14 +68,21 @@ term_setup() {
   [[ -z "${TTY_IN:-}" && -t 0 ]] || return 0
   TTY_SAVED="$(stty -g 2>/dev/null)" || return 0
   stty -ixon 2>/dev/null || true
-  trap 'stty "$TTY_SAVED" 2>/dev/null || true' EXIT
+  trap term_restore EXIT
 }
+# Put the terminal back. bash skips the EXIT trap on exec, so call this before each exec.
+term_restore() { [[ -n "$TTY_SAVED" ]] && stty "$TTY_SAVED" 2>/dev/null; return 0; }
 
 # Stop now. Prints what was done, the step that was stopped and what never started.
 # shellcheck disable=SC2120  # the trap in term_setup passes a message and exit code
 quit_installer() {
   local msg="${1:-Stopped.}" code="${2:-0}" n
   trap - INT
+  if [[ -n "${SPIN_PID:-}" ]]; then   # a command running behind the spinner: stop it too
+    pkill -TERM -P "$SPIN_PID" 2>/dev/null; kill -TERM "$SPIN_PID" 2>/dev/null
+    wait "$SPIN_PID" 2>/dev/null; rm -f "${SPIN_LOG:-}"; SPIN_PID=""
+    printf '\r\e[K'
+  fi
   printf '\n'
   if [[ "$INSTALL_STARTED" != 1 && ${#STEP_RESULTS[@]} -eq 0 ]]; then
     printf '  Nothing installed. Bye!\n'; exit "$code"
@@ -96,13 +104,14 @@ quit_installer() {
 # q, quit or Ctrl+Q quits; s or skip returns 2 where ANSWER_CAN_SKIP=1.
 # Returns 1 when there is nothing more to read.
 read_answer() {
-  local __var="$1" __fd="${2:-4}" __line="" __ch __junk
+  local __var="$1" __fd="${2:-4}" __line="" __ch __junk __done=0
   if [[ -t "$__fd" ]]; then
     # Key by key, so Ctrl+Q acts at once; echo what is typed, handle backspace.
     while IFS= read -rsn1 -u "$__fd" __ch; do
       case "$__ch" in
-        "") break ;;                                  # Enter
+        ""|$'\r') __done=1; break ;;                  # Enter
         $'\x11') quit_installer ;;                    # Ctrl+Q
+        $'\x04') [[ -z "$__line" ]] && break ;;        # Ctrl+D on an empty line: end of input
         $'\x7f'|$'\b') [[ -n "$__line" ]] && { __line="${__line%?}"; printf '\b \b'; } ;;
         $'\e')                                       # arrow keys etc.: ESC [ … letter; ignore
           read -rsn1 -t 0.05 -u "$__fd" __junk || continue
@@ -112,8 +121,9 @@ read_answer() {
         [[:cntrl:]]) ;;
         *) __line+="$__ch"; printf '%s' "$__ch" ;;
       esac
-    done || { printf '\n'; return 1; }
+    done
     printf '\n'
+    ((__done)) || return 1   # Ctrl+D or the terminal went away
   else
     IFS= read -r -u "$__fd" __line || return 1
     [[ "$__line" == *$'\x11'* ]] && quit_installer
@@ -173,7 +183,7 @@ resolve_repo_dir() {
         cp -RTf "$dir" "$home_dir" || { log_err "copy to $home_dir failed"; exit 1; }
         fix_line_endings "$home_dir"
         chmod +x "$home_dir/install.sh"
-        exec bash "$home_dir/install.sh" "$@"
+        term_restore; exec bash "$home_dir/install.sh" "$@"
       fi
       ORBIT_DIR="$dir"
       fix_line_endings "$ORBIT_DIR"
@@ -196,7 +206,7 @@ resolve_repo_dir() {
     fi
     git clone --depth 1 "$ORBIT_REPO" "$ORBIT_DIR" || { log_err "Could not clone $ORBIT_REPO"; exit 1; }
   fi
-  exec bash "$ORBIT_DIR/install.sh" "$@" </dev/tty
+  term_restore; exec bash "$ORBIT_DIR/install.sh" "$@" </dev/tty
 }
 
 # ---------- environment detection ------------------------------------------------
@@ -249,11 +259,13 @@ spin() {
   else
     "$@" >"$logf" 2>&1 &
     local pid=$! i=0 start=$SECONDS frames='|/-\'
+    SPIN_PID=$pid; SPIN_LOG=$logf   # so quit_installer can stop it
     while kill -0 "$pid" 2>/dev/null; do
       printf '\r    %s%s%s %s… %ss ' "$c_yellow" "${frames:$((i % 4)):1}" "$c_reset" "$msg" "$((SECONDS - start))"
       i=$((i + 1)); sleep 0.2
     done
     wait "$pid"; local rc=$?
+    SPIN_PID=""
     printf '\r\e[K'
   fi
   if ((rc != 0)); then
@@ -448,8 +460,7 @@ setup_git_accounts() {
     else
       # shellcheck disable=SC2088
       ask folder "Folder for this account's repos" "~/$label" valid_folder || return 1
-      folder="${folder/#\~/$HOME}"; folder="${folder%/}"
-      mkdir -p "$folder"
+      folder="${folder/#\~/$HOME}"; folder="${folder%/}"   # created after the last question
       # More folders for this account, e.g. office repos on the Windows drive.
       local extra
       while true; do
@@ -476,15 +487,19 @@ setup_git_accounts() {
     # Azure DevOps has historically only accepted RSA keys; everything else gets ed25519.
     keytype=ed25519; [[ "$host" == ssh.dev.azure.com ]] && keytype=rsa
     key="$HOME/.ssh/id_${keytype}_${label}"
-    if [[ -f "$key" ]]; then
-      log_info "reusing existing key $key"
-    else
-      local -a kg=(ssh-keygen -q -t "$keytype" -C "$email" -f "$key")
-      [[ "$keytype" == rsa ]] && kg+=(-b 4096)
-      if ((use_pass)); then "${kg[@]}" <&3 || return 1; else "${kg[@]}" -N "" || return 1; fi
-      log_ok "created $key"
-    fi
     rows+=("$label|$name|$email|$host|$alias|$folder|$key|$settings")
+  done
+
+  # ---- every question answered: only now create folders and keys, so s or q above changed nothing ----
+  for row in "${rows[@]}"; do
+    IFS='|' read -r label name email host alias folder key settings <<<"$row"
+    [[ -n "$folder" ]] && mkdir -p "$folder"
+    if [[ -f "$key" ]]; then log_info "reusing existing key $key"; continue; fi
+    keytype=ed25519; [[ "$host" == ssh.dev.azure.com ]] && keytype=rsa
+    local -a kg=(ssh-keygen -q -t "$keytype" -C "$email" -f "$key")
+    [[ "$keytype" == rsa ]] && kg+=(-b 4096)
+    if ((use_pass)); then "${kg[@]}" <&3 || return 1; else "${kg[@]}" -N "" || return 1; fi
+    log_ok "created $key"
   done
   exec 3<&-   # questions done; reopened below for the "add your key" pauses
 
@@ -1141,8 +1156,8 @@ choose_components() {
 
 # ---------- main ---------------------------------------------------------------
 main() {
+  resolve_repo_dir "$@"   # may re-launch from ~/orbit, so set up the terminal after it
   term_setup
-  resolve_repo_dir "$@"
   detect_env
   show_intro
   check_vscode_first
@@ -1187,7 +1202,7 @@ reload_shell() {
   printf '\n%sReloading your shell with the new setup…%s\n' "$c_yellow" "$c_reset"
   printf '  %sOther open tabs and herdr panes: type%s orbit --reload %sthere. New fonts may need Windows Terminal restarted.%s\n' \
     "$c_gray" "$c_reset" "$c_gray" "$c_reset"
-  exec "$zsh_bin" -l
+  term_restore; exec "$zsh_bin" -l
 }
 
 [[ -n "${INSTALL_SH_NO_MAIN:-}" ]] || main "$@"

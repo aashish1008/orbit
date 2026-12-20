@@ -393,6 +393,29 @@ else
   skip "terminal key tests" "script (util-linux) not installed"
 fi
 
+section "Installer quit/skip: review fixes"
+QH2="$(mktemp -d)"
+printf '%s\n' 2 n "" "" "Pat Dev" pat@personal.test "" "" "" pat@work.test "" q >"$ANS"
+env HOME="$QH2" TTY_IN="$ANS" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" \
+  bash -c 'source ./install.sh; STEPS_TODO=(G); run_step G setup_git_accounts' >/dev/null 2>&1
+expect_eq "quitting in account 2's questions creates no SSH keys" "" "$(find "$QH2/.ssh" -name 'id_*' 2>/dev/null)"
+expect_fails "quitting in account 2's questions creates no repo folder" test -d "$QH2/work"
+if command -v script >/dev/null; then
+  ZS="$(mktemp -d)"; printf '#!/bin/sh\necho STUBZSH; stty -a\n' >"$ZS/zsh"; chmod +x "$ZS/zsh"
+  printf 'cd %q\nPATH=%q:$PATH INSTALL_SH_NO_MAIN=1 bash -c '"'"'source ./install.sh; term_setup; reload_shell'"'"'\n' "$REPO" "$ZS" >"$ZS/run"
+  out="$(timeout 15 script -qec "bash $ZS/run" /dev/null </dev/null | tr -d '\r')"
+  expect_has "the reloaded shell starts" "STUBZSH" "$out"
+  expect_fails "the reloaded shell gets the terminal's flow control back" grep -q -- '-ixon' <<<"$out"
+  SP="$(mktemp -d)"
+  printf 'cd %q\nINSTALL_SH_NO_MAIN=1 bash -c '"'"'source ./install.sh; term_setup; STEPS_TODO=(Slow); run_step Slow spin "slow thing" nohup sleep 30.77'"'"'\n' "$REPO" >"$SP/run"
+  (sleep 3; printf '\x03') | timeout 15 script -qec "bash $SP/run" /dev/null >/dev/null 2>&1
+  expect_fails "Ctrl+C during a spinner stops the command too" pgrep -f 'sleep 30.77'
+  pkill -f 'sleep 30.77' 2>/dev/null
+  printf 'cd %q\nINSTALL_SH_NO_MAIN=1 bash -c '"'"'source ./install.sh; exec 3</dev/tty; ask v "Name"; echo "rc=$?"'"'"'\n' "$REPO" >"$SP/eof"
+  out="$( (sleep 2; printf '\x04') | timeout 15 script -qec "bash $SP/eof" /dev/null | tr -d '\r')"
+  expect_has "Ctrl+D (end of input) at a question returns instead of asking forever" "rc=1" "$out"
+fi
+
 # ---------------------------------------------------------------------------------
 printf '\n%d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIPPED"
 ((FAIL == 0))
