@@ -167,7 +167,10 @@ check_tools() {
   section "Tools"
   local t v
   for t in conda zoxide herdr claude code; do
-    if have "$t"; then
+    if have "$t" && [[ "$t" == code ]]; then
+      # Don't run it: VS Code's WSL helper may start downloading its server first.
+      ok "code  $c_gray(VS Code: $(command -v code))$c_reset"
+    elif have "$t"; then
       v="$("$t" --version 2>/dev/null | head -1 | tr -d '\r')"
       ok "$t${v:+  $c_gray$v$c_reset}"
     elif [[ "$t" == conda && -x "$HOME/miniconda3/bin/conda" ]]; then

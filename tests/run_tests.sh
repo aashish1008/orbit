@@ -327,6 +327,12 @@ done
 out="$(COLUMNS=200 sl --demo normal | plain)"
 expect_has "wide terminals keep everything" "in 1.2M" "$out"
 
+section "orbit doctor: never starts VS Code"
+VC="$(mktemp -d)"; printf '#!/bin/sh\nsleep 30\n' >"$VC/code"; chmod +x "$VC/code"; H5="$(new_home)"
+out="$(cd "$H5" && HOME="$H5" PATH="$VC:$PATH" timeout 20 bash "$REPO/bin/orbit-doctor" --offline 2>&1 | plain)"; rc=$?
+expect_has "doctor reports VS Code without running it (no server download)" "code" "$(grep -E '✓ code' <<<"$out")"
+expect_fails "doctor doesn't time out on a slow 'code'" test "$rc" = 124
+
 # ---------------------------------------------------------------------------------
 printf '\n%d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIPPED"
 ((FAIL == 0))
