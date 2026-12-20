@@ -27,7 +27,8 @@ posh/orbit.omp.json                oh-my-posh theme, linked to ~/.config/posh/or
 windows/install_nerd_font.ps1      per-user font install on Windows (no admin)
 windows/configure_windows_apps.py  edits Windows Terminal + VS Code settings.json (JSONC-safe)
 claude/skills_catalog.txt          Claude skills offered by the claude_skills component (category|pack|skill|desc)
-claude/statusline.py               Claude Code status line: 5 themes, --list/--set/--install/--check; conf in ~/.config/orbit
+claude/statusline.py               Claude Code status line: 5 themes, --list/--names/--set/--install/--check/--current/--get;
+                                   conf in ~/.config/orbit (read it with --current/--get, never sed); cache in ~/.cache/orbit
 windows/install_from_windows.ps1   launcher target: copies the repo into WSL ~/orbit, runs install.sh
 Install-Orbit.cmd                  double-click launcher for Windows
 assets/                            logo SVGs (text converted to paths) and social preview PNG

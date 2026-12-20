@@ -267,15 +267,19 @@ Percentages turn yellow from 50% and red from 80%, so you see when the context o
 ```bash
 orbit claude-theme      # show all five with sample numbers and pick one
 orbit claude-theme 5    # switch straight to gauge (a number or a name)
+orbit claude-theme      # then type a number or a name, e.g. pills
 ```
 
 - The 5-hour and weekly limits show only on Claude Pro, Max and Ultra plans. With an API key they are left out.
 - The cost is Claude Code's estimate at list prices, in US dollars. To show another currency, set it in `~/.config/orbit/claude-statusline.conf`:
   ```ini
-  currency=€
-  usd_rate=0.92
+  currency=S$
+  usd_rate=1.35
   ```
-- orbit sets `statusLine` in `~/.claude/settings.json` and keeps your other settings. The old file is saved as `settings.json.bak.<timestamp>` first.
+- The context numbers match the percentage: Claude Code measures it against the auto-compact limit, which is smaller than the model's full window, so you may see `18% (36k/164k)`.
+- orbit sets `statusLine` in `~/.claude/settings.json` and keeps your other settings and comments. The old file is saved as `settings.json.bak.<timestamp>` first.
+- In a repo on the Windows drive (`/mnt/c`), git is slow, so the branch and the `*` for uncommitted changes refresh every few seconds instead of on every update.
+- `orbit doctor` checks the status line only once you have set it up.
 
 ---
 

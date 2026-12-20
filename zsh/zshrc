@@ -122,17 +122,21 @@ alias cl='claude'
 unalias orbit 2>/dev/null
 _orbit_claude_theme() {
   local sl="$HOME/orbit/claude/statusline.py" pick="${1:-}"
+  local -a names=("${(@f)$(python3 "$sl" --names)}")
   if [[ -z "$pick" ]]; then
     python3 "$sl" --list || return 1
     while true; do
-      printf '  Which one? (1-5): '
+      printf '  Which one? (1-%d or a name): ' ${#names}
       read -r pick || return 1
-      [[ "$pick" == [1-5] ]] && break
-      print -u2 "  '$pick' isn't one of 1-5"
+      pick="${pick//[[:space:]]/}"
+      [[ "$pick" == <1-> && "$pick" -ge 1 && "$pick" -le ${#names} ]] && break
+      (( ${names[(Ie)$pick]} )) && break
+      print -u2 "  '$pick' isn't one of 1-${#names} or ${(j:, :)names}"
     done
   fi
-  python3 "$sl" --set "$pick" && python3 "$sl" --install >/dev/null \
-    && print "  The status line updates on Claude Code's next refresh (or start a new claude session)."
+  python3 "$sl" --set "$pick" || return 1
+  python3 "$sl" --install | sed 's/^/  /' || return 1
+  print "  The status line updates on Claude Code's next refresh (or start a new claude session)."
 }
 orbit() {
   case "${1:-}" in

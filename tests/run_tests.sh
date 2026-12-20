@@ -238,7 +238,8 @@ sl --check >/dev/null 2>&1; rc=$?
 expect_eq "--check fails before install" "1" "$rc"
 printf '{\n  // my settings\n  "model": "opus",\n  "statusLine": {"type": "command", "command": "other"}\n}\n' >"$SLH/.claude/settings.json"
 sl --install >/dev/null
-settings="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["model"], d["statusLine"]["command"])' "$SLH/.claude/settings.json" 2>&1)"
+settings="$(python3 -c 'import sys; sys.path.insert(0,"windows"); from configure_windows_apps import load_jsonc; from pathlib import Path
+d=load_jsonc(Path(sys.argv[1])); print(d["model"], d["statusLine"]["command"])' "$SLH/.claude/settings.json" 2>&1)"
 expect_eq "--install sets orbit's command and keeps other settings" "opus python3 ~/orbit/claude/statusline.py" "$settings"
 expect_eq "--install backs up settings.json first" "1" "$(find "$SLH/.claude" -name 'settings.json.bak.*' | wc -l | tr -d ' ')"
 out="$(sl --install)"
@@ -281,7 +282,11 @@ env HOME="$H" XDG_CONFIG_HOME="$H/.config" zsh -ic 'orbit claude-theme' <"$ANS" 
 expect_eq "orbit claude-theme asks and switches" "theme=pills" "$(conf_theme)"
 H3="$(new_home)"
 out="$(cd "$H3" && HOME="$H3" PATH="$CSTUB:$PATH" bash "$REPO/bin/orbit-doctor" --offline 2>&1 | plain)"
-expect_has "doctor warns when the status line isn't set" "Claude status line isn't orbit's" "$out"
+expect_has "doctor: status line not set up is optional" "Claude status line not set up (optional" "$out"
+expect_fails "doctor: no warning when the status line was never set up" grep -q "status line isn't orbit's" <<<"$out"
+mkdir -p "$H3/.config/orbit"; echo 'theme=gauge' >"$H3/.config/orbit/claude-statusline.conf"
+out="$(cd "$H3" && HOME="$H3" PATH="$CSTUB:$PATH" bash "$REPO/bin/orbit-doctor" --offline 2>&1 | plain)"
+expect_has "doctor warns when orbit's status line was replaced" "Claude status line isn't orbit's" "$out"
 expect_has "doctor gives the fix" "orbit claude-theme" "$out"
 out="$(cd "$H" && HOME="$H" XDG_CONFIG_HOME="$H/.config" PATH="$CSTUB:$PATH" bash "$REPO/bin/orbit-doctor" --offline 2>&1 | plain)"
 expect_has "doctor shows the theme in use" "Claude status line: pills" "$out"
@@ -332,6 +337,68 @@ VC="$(mktemp -d)"; printf '#!/bin/sh\nsleep 30\n' >"$VC/code"; chmod +x "$VC/cod
 out="$(cd "$H5" && HOME="$H5" PATH="$VC:$PATH" timeout 20 bash "$REPO/bin/orbit-doctor" --offline 2>&1 | plain)"; rc=$?
 expect_has "doctor reports VS Code without running it (no server download)" "code" "$(grep -E '✓ code' <<<"$out")"
 expect_fails "doctor doesn't time out on a slow 'code'" test "$rc" = 124
+
+section "Claude status line: minor fixes"
+MS="$(mktemp -d)"; mkdir -p "$MS/.config/orbit" "$MS/.claude" "$MS/c"
+msl() { HOME="$MS" XDG_CONFIG_HOME="$MS/.config" XDG_CACHE_HOME="$MS/c" python3 claude/statusline.py "$@"; }
+tj() { printf '{"session_id":"%s","transcript_path":"%s","model":{"display_name":"Opus 5.5"}}' "$1" "$2"; }
+cp "$TR" "$MS/t1.jsonl"
+out="$(tj s1 "$MS/t1.jsonl" | msl | plain)"; expect_has "transcript totals (first read)" "in 2.0k" "$out"
+python3 -c 'import json
+for i in range(12): print(json.dumps({"type":"assistant","message":{"id":"n%d"%i,"usage":{"input_tokens":500,"output_tokens":1}}}))' >"$MS/t1.jsonl"
+out="$(tj s1 "$MS/t1.jsonl" | msl | plain)"
+expect_has "a rewritten transcript is read again from the start" "in 6.0k" "$out"
+python3 -c 'import json; print(json.dumps({"type":"assistant","message":{"id":"z","usage":{"input_tokens":9000,"output_tokens":1}}}))' >"$MS/t2.jsonl"
+out1="$(tj "" "$MS/t2.jsonl" | msl | plain)"; out2="$(tj "" "$MS/t1.jsonl" | msl | plain)"; out3="$(tj "" "$MS/t2.jsonl" | msl | plain)"
+expect_eq "sessions without an id don't share totals" "in 9.0k|in 6.0k|in 9.0k" \
+  "$(grep -o 'in [0-9.]*k' <<<"$out1")|$(grep -o 'in [0-9.]*k' <<<"$out2")|$(grep -o 'in [0-9.]*k' <<<"$out3")"
+touch -d '40 days ago' "$MS/c/orbit/statusline-old.json" 2>/dev/null || { mkdir -p "$MS/c/orbit"; echo '{}' >"$MS/c/orbit/statusline-old.json"; touch -d '40 days ago' "$MS/c/orbit/statusline-old.json"; }
+tj s1 "$MS/t1.jsonl" | msl >/dev/null
+expect_fails "cache files older than 30 days are removed" test -e "$MS/c/orbit/statusline-old.json"
+out="$(printf '{"model":{"display_name":"O"},"context_window":{"used_percentage":22,"total_input_tokens":36000,"context_window_size":200000}}' | msl | plain)"
+expect_has "context fraction matches the percentage (auto-compact window)" "22% (36k/164k)" "$out"
+printf 'theme = pills\ncurrency=S$\n' >"$MS/.config/orbit/claude-statusline.conf"
+expect_eq "--current reads a theme line with spaces" "pills" "$(msl --current)"
+msl --set 2 >/dev/null
+expect_eq "--set replaces a theme line with spaces (one theme line left)" "theme=boxed" "$(grep -i '^ *theme' "$MS/.config/orbit/claude-statusline.conf")"
+printf '{\n  // keep me\n  "model": "opus" // and me\n}\n' >"$MS/.claude/settings.json"
+msl --install >/dev/null
+expect_has "--install keeps comments in settings.json" "// keep me" "$(cat "$MS/.claude/settings.json")"
+expect_has "--install keeps trailing comments" "// and me" "$(cat "$MS/.claude/settings.json")"
+expect_eq "--install with comments still sets the status line" "opus python3 ~/orbit/claude/statusline.py" \
+  "$(python3 -c 'import sys; sys.path.insert(0,"windows"); from configure_windows_apps import load_jsonc; from pathlib import Path
+d=load_jsonc(Path(sys.argv[1])); print(d["model"], d["statusLine"]["command"])' "$MS/.claude/settings.json")"
+printf '{\n  // keep me\n  "statusLine": {"type": "command", "command": "other"},\n  "model": "opus"\n}\n' >"$MS/.claude/settings.json"
+msl --install >/dev/null
+expect_eq "--install replaces another status line and keeps comments" "keep|python3 ~/orbit/claude/statusline.py|opus" \
+  "$(grep -q '// keep me' "$MS/.claude/settings.json" && echo keep)|$(python3 -c 'import sys; sys.path.insert(0,"windows"); from configure_windows_apps import load_jsonc; from pathlib import Path
+d=load_jsonc(Path(sys.argv[1])); print(d["statusLine"]["command"]+"|"+d["model"])' "$MS/.claude/settings.json")"
+GS="$(mktemp -d)"; git -C "$GS" init -q -b main; mkdir -p "$GS/bin"
+printf '#!/bin/sh\necho x >>"%s/calls"\nexec "%s" "$@"\n' "$GS" "$(command -v git)" >"$GS/bin/git"; chmod +x "$GS/bin/git"
+gin="$(printf '{"model":{"display_name":"O"},"workspace":{"current_dir":"%s"}}' "$GS")"
+PATH="$GS/bin:$PATH" ORBIT_STATUSLINE_GIT_SLOW=0 msl <<<"$gin" >/dev/null; one="$(wc -l <"$GS/calls")"
+PATH="$GS/bin:$PATH" ORBIT_STATUSLINE_GIT_SLOW=0 msl <<<"$gin" >/dev/null
+expect_eq "slow git (e.g. on /mnt/c) is asked once per folder every few seconds" "$one" "$(wc -l <"$GS/calls" | tr -d ' ')"
+rm -f "$MS"/c/orbit/git-*.json
+PATH="$GS/bin:$PATH" msl <<<"$gin" >/dev/null; PATH="$GS/bin:$PATH" msl <<<"$gin" >/dev/null
+expect_eq "fast git is asked every time (dirty marker never lags)" "$((one * 3))" "$(wc -l <"$GS/calls" | tr -d ' ')"
+H4="$(new_home)"; cp zsh/zshrc "$H4/.zshrc"; mkdir -p "$H4/.claude"; echo '{}' >"$H4/.claude/settings.json"
+printf '%s\n' gauge >"$ANS"
+out="$(env HOME="$H4" XDG_CONFIG_HOME="$H4/.config" zsh -ic 'orbit claude-theme' <"$ANS" 2>&1)"
+expect_has "orbit claude-theme accepts a theme name" "theme: gauge" "$out"
+expect_has "orbit claude-theme shows the settings.json backup" "backup:" "$out"
+printf '%s\n' 08 2 >"$ANS"
+out="$(env HOME="$H4" XDG_CONFIG_HOME="$H4/.config" PATH="$CSTUB:$PATH" TTY_IN="$ANS" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" \
+  bash -c 'source ./install.sh; choose_claude_theme; install_claude_statusline' 2>&1 | plain)"
+expect_fails "installer: 08 gives no bash error" grep -q 'value too great' <<<"$out"
+expect_has "installer: 08 is rejected, then 2 picks boxed" "Claude status line: boxed" "$out"
+printf 'currency=S$\nusd_rate=1.35\n' >>"$H4/.config/orbit/claude-statusline.conf"
+out="$(env HOME="$H4" XDG_CONFIG_HOME="$H4/.config" PATH="$CSTUB:$PATH" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" CLAUDE_THEME=2 \
+  bash -c 'source ./install.sh; choose_claude_theme; install_claude_statusline' 2>&1 | plain)"
+expect_has "installer names the currency in use" "costs show in S\$" "$out"
+expect_eq "unattended install reads a theme line with spaces" "pills" \
+  "$(printf 'theme = pills\n' >"$H4/.config/orbit/claude-statusline.conf"; env HOME="$H4" XDG_CONFIG_HOME="$H4/.config" PATH="$CSTUB:$PATH" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" YES=1 \
+     bash -c 'source ./install.sh; choose_claude_theme; install_claude_statusline' >/dev/null 2>&1; HOME="$H4" XDG_CONFIG_HOME="$H4/.config" python3 claude/statusline.py --current)"
 
 # ---------------------------------------------------------------------------------
 printf '\n%d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIPPED"

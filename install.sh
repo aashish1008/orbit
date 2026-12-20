@@ -743,8 +743,8 @@ choose_claude_theme() {
   CLAUDE_THEME_SELECTED=""
   if [[ -n "${CLAUDE_THEME:-}" ]]; then
     for t in "${STATUSLINE_THEMES[@]}"; do [[ "$CLAUDE_THEME" == "$t" ]] && CLAUDE_THEME_SELECTED="$t"; done
-    [[ "$CLAUDE_THEME" =~ ^[0-9]+$ ]] && ((CLAUDE_THEME >= 1 && CLAUDE_THEME <= n)) \
-      && CLAUDE_THEME_SELECTED="${STATUSLINE_THEMES[$((CLAUDE_THEME - 1))]}"
+    [[ "$CLAUDE_THEME" =~ ^[0-9]+$ ]] && ((10#$CLAUDE_THEME >= 1 && 10#$CLAUDE_THEME <= n)) \
+      && CLAUDE_THEME_SELECTED="${STATUSLINE_THEMES[$((10#$CLAUDE_THEME - 1))]}"
     [[ -n "$CLAUDE_THEME_SELECTED" ]] || log_warn "unknown CLAUDE_THEME '$CLAUDE_THEME' ignored"
     return 0
   fi
@@ -757,8 +757,8 @@ choose_claude_theme() {
     printf '%s' "  Which one? (1-$n): "
     read -r -u 4 ans || break
     ans="${ans//[[:space:]]/}"
-    if [[ "$ans" =~ ^[0-9]+$ ]] && ((ans >= 1 && ans <= n)); then
-      CLAUDE_THEME_SELECTED="${STATUSLINE_THEMES[$((ans - 1))]}"; break
+    if [[ "$ans" =~ ^[0-9]+$ ]] && ((10#$ans >= 1 && 10#$ans <= n)); then   # 10#: "08" isn't octal
+      CLAUDE_THEME_SELECTED="${STATUSLINE_THEMES[$((10#$ans - 1))]}"; break
     fi
     log_err "'$ans' isn't one of 1-$n"
   done
@@ -773,14 +773,14 @@ install_claude_statusline() {
   fi
   local conf="${XDG_CONFIG_HOME:-$HOME/.config}/orbit/claude-statusline.conf" theme="$CLAUDE_THEME_SELECTED"
   if [[ -z "$theme" ]]; then
-    theme="$(sed -n 's/^theme=//p' "$conf" 2>/dev/null | head -1)"
+    [[ -f "$conf" ]] && theme="$(statusline --current 2>/dev/null)"
     [[ -n "$theme" ]] || theme=gruvbox
   fi
   statusline --set "$theme" >/dev/null || return 1
   statusline --install 2>&1 | while IFS= read -r line; do log_info "$line"; done
   statusline --check || { log_err "could not set the status line in ~/.claude/settings.json"; return 1; }
   log_ok "Claude status line: $theme (switch any time: orbit claude-theme)"
-  log_info "costs show in \$; for another currency set currency= and usd_rate= in $conf"
+  log_info "costs show in $(statusline --get currency); to change it set currency= and usd_rate= in $conf"
 }
 
 # ---------- 10. VS Code (Windows) ----------------------------------------------
