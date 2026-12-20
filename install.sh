@@ -51,7 +51,7 @@ log_err()  { printf '    %s✗%s %s\n' "$c_red" "$c_reset" "$*"; }
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
-# ---------- quit (q / Ctrl+Q) and skip (s) at any question ------------------------
+# ---------- quit (q / Ctrl+C / Ctrl+Q) and skip (s) at any question ---------------
 declare -a STEP_RESULTS=()
 declare -a STEPS_TODO=()      # names of the steps still to run, in order (for the quit summary)
 declare -A SKIPPED=()         # component keys skipped from their own question
@@ -60,18 +60,33 @@ ANSWER_CAN_SKIP=0             # 1 where s means "skip this item"
 INSTALL_STARTED=0
 TTY_SAVED=""
 SPIN_PID=""; SPIN_LOG=""
+READ_LOCALE=""                # C.UTF-8 when the locale isn't UTF-8 (set by term_setup)
+FLUSH_INPUT=0                 # 1 after a long step: drop keys pressed while it ran
 
 # Switch off the terminal's XON/XOFF while orbit runs, so Ctrl+Q reaches it
 # (otherwise the terminal swallows it as "resume output"). Restored on exit.
 term_setup() {
   trap 'quit_installer "Stopped (Ctrl+C)." 130' INT
-  [[ -z "${TTY_IN:-}" && -t 0 ]] || return 0
-  TTY_SAVED="$(stty -g 2>/dev/null)" || return 0
-  stty -ixon 2>/dev/null || true
+  # Answers are read in UTF-8 even under LANG=C, so backspace removes whole characters.
+  if [[ "$(locale charmap 2>/dev/null)" != UTF-8 ]] && grep -qix 'c\.utf-\?8' <<<"$(locale -a 2>/dev/null)"; then
+    READ_LOCALE=C.UTF-8
+  fi
+  # The questions read /dev/tty (even when stdin is redirected), so set that terminal up.
+  [[ -z "${TTY_IN:-}" ]] && { : </dev/tty; } 2>/dev/null || return 0
+  TTY_SAVED="$(stty -g </dev/tty 2>/dev/null)" || return 0
+  stty -ixon </dev/tty 2>/dev/null || true
   trap term_restore EXIT
 }
 # Put the terminal back. bash skips the EXIT trap on exec, so call this before each exec.
-term_restore() { [[ -n "$TTY_SAVED" ]] && stty "$TTY_SAVED" 2>/dev/null; return 0; }
+term_restore() { [[ -n "$TTY_SAVED" ]] && stty "$TTY_SAVED" </dev/tty 2>/dev/null; return 0; }
+
+# Characters that take two columns on screen (CJK, Hangul, full-width forms, emoji).
+is_wide() {
+  local n; printf -v n '%d' "'$1" 2>/dev/null || return 1
+  ((n >= 0x1100 && n <= 0x115F)) || ((n >= 0x2E80 && n <= 0xA4CF)) || ((n >= 0xAC00 && n <= 0xD7A3)) \
+    || ((n >= 0xF900 && n <= 0xFAFF)) || ((n >= 0xFE30 && n <= 0xFE4F)) || ((n >= 0xFF00 && n <= 0xFF60)) \
+    || ((n >= 0xFFE0 && n <= 0xFFE6)) || ((n >= 0x1F300 && n <= 0x1FAFF)) || ((n >= 0x20000 && n <= 0x3FFFD))
+}
 
 # Stop now. Prints what was done, the step that was stopped and what never started.
 # shellcheck disable=SC2120  # the trap in term_setup passes a message and exit code
@@ -101,18 +116,27 @@ quit_installer() {
 }
 
 # read_answer VAR FD: one answer from fd FD (the terminal, or TTY_IN in tests).
-# q, quit or Ctrl+Q quits; s or skip returns 2 where ANSWER_CAN_SKIP=1.
+# q, quit, Ctrl+C or Ctrl+Q quits; s or skip returns 2 where ANSWER_CAN_SKIP=1.
 # Returns 1 when there is nothing more to read.
 read_answer() {
   local __var="$1" __fd="${2:-4}" __line="" __ch __junk __done=0
   if [[ -t "$__fd" ]]; then
-    # Key by key, so Ctrl+Q acts at once; echo what is typed, handle backspace.
+    [[ -n "$READ_LOCALE" ]] && local LC_ALL="$READ_LOCALE"
+    if [[ "$FLUSH_INPUT" == 1 ]]; then   # keys pressed during a long step aren't answers
+      while read -rsn1 -t 0.05 -u "$__fd" __junk; do :; done
+      FLUSH_INPUT=0
+    fi
+    # Key by key, so Ctrl+Q acts at once; echo what is typed, handle line editing.
+    __rub() { local c="${__line: -1}"; __line="${__line%?}"; if is_wide "$c"; then printf '\b \b\b \b'; else printf '\b \b'; fi; }
     while IFS= read -rsn1 -u "$__fd" __ch; do
       case "$__ch" in
         ""|$'\r') __done=1; break ;;                  # Enter
         $'\x11') quit_installer ;;                    # Ctrl+Q
         $'\x04') [[ -z "$__line" ]] && break ;;        # Ctrl+D on an empty line: end of input
-        $'\x7f'|$'\b') [[ -n "$__line" ]] && { __line="${__line%?}"; printf '\b \b'; } ;;
+        $'\x7f'|$'\b') [[ -n "$__line" ]] && __rub ;;  # Backspace
+        $'\x15') while [[ -n "$__line" ]]; do __rub; done ;;  # Ctrl+U: clear the answer
+        $'\x17') while [[ "$__line" == *" " ]]; do __rub; done   # Ctrl+W: delete the last word
+                 while [[ -n "$__line" && "$__line" != *" " ]]; do __rub; done ;;
         $'\e')                                       # arrow keys etc.: ESC [ … letter; ignore
           read -rsn1 -t 0.05 -u "$__fd" __junk || continue
           if [[ "$__junk" == "[" || "$__junk" == O ]]; then
@@ -143,6 +167,7 @@ run_step() {
   ANSWER_CAN_SKIP=1
   "$@"; rc=$?
   ANSWER_CAN_SKIP=0
+  { exec 3<&-; } 2>/dev/null   # a step may return early with its answer file still open
   if ((rc == 0)); then
     STEP_RESULTS+=("${c_green}✓${c_reset} $name")
   elif [[ "$ORBIT_SKIP" == 1 ]]; then
@@ -244,6 +269,7 @@ download() {
     log_info "check your internet/proxy, then re-run ./install.sh and pick this item again"
     return 1
   fi
+  FLUSH_INPUT=1
   [[ -t 2 ]] && printf '\e[1A\e[K'   # tidy away the finished progress bar
   log_ok "downloaded $label ($(du -h "$dest" | cut -f1))"
 }
@@ -265,7 +291,7 @@ spin() {
       i=$((i + 1)); sleep 0.2
     done
     wait "$pid"; local rc=$?
-    SPIN_PID=""
+    SPIN_PID=""; FLUSH_INPUT=1
     printf '\r\e[K'
   fi
   if ((rc != 0)); then
@@ -416,7 +442,7 @@ setup_git_accounts() {
   chmod 700 "$HOME/.ssh"
 
   local count
-  log_info "at any question: s skips git accounts, q or Ctrl+Q quits (nothing is written until the last question)"
+  log_info "at any question: s skips git accounts, q or Ctrl+C quits (nothing is written until the last question)"
   ask count "How many git accounts do you want to log in with (SSH)?" "" valid_count || return 1
   local use_pass=0
   ask_yes_no "Protect the SSH keys with a passphrase? (recommended; asked once per boot)" && use_pass=1
@@ -604,7 +630,7 @@ setup_git_accounts() {
 
     while true; do
       pause_enter "Press Enter once the key is added… (s to skip adding keys) " || {
-        log_warn "skipped adding the keys; add them later and test with: ssh -T git@<host>"; skip_keys=1; break; }
+        ORBIT_SKIP=0; log_warn "skipped adding the keys; add them later and test with: ssh -T git@<host>"; skip_keys=1; break; }
       local out
       out="$(ssh -T -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 "git@$alias" 2>&1 <&3)"
       if grep -qiE "successfully authenticated|welcome to gitlab|authenticated via|shell access is not supported" <<<"$out"; then
@@ -612,7 +638,14 @@ setup_git_accounts() {
         break
       fi
       log_err "$label: SSH login failed: $(head -1 <<<"$out" | tr -d '\r')"
-      ask_yes_no "Try again?" || { log_warn "$label: test skipped; check later with: ssh -T git@$alias"; break; }
+      if ! ask_yes_no "Try again? (s to skip adding keys)"; then
+        if [[ "$ORBIT_SKIP" == 1 ]]; then
+          ORBIT_SKIP=0; log_warn "skipped adding the keys; add them later and test with: ssh -T git@<host>"; skip_keys=1
+        else
+          log_warn "$label: test skipped; check later with: ssh -T git@$alias"
+        fi
+        break
+      fi
     done
   done
   exec 3<&-
@@ -1120,7 +1153,7 @@ choose_components() {
 
   local ans
   while true; do
-    printf '%s' "  Do you want to install everything in this list? [y/n, q or Ctrl+Q to quit]: "
+    printf '%s' "  Do you want to install everything in this list? [y/n, q or Ctrl+C to quit]: "
     read_answer ans 4 || { select_all; break; }
     case "$ans" in
       [Yy]|[Yy][Ee][Ss]) select_all; break ;;

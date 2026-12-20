@@ -416,6 +416,49 @@ if command -v script >/dev/null; then
   expect_has "Ctrl+D (end of input) at a question returns instead of asking forever" "rc=1" "$out"
 fi
 
+section "Installer quit/skip: Ctrl+C at questions and minor fixes"
+expect_has "the menu offers Ctrl+C to quit (works in herdr too)" "Ctrl+C to quit" "$(grep -o 'install everything in this list?[^"]*' install.sh)"
+if command -v script >/dev/null; then
+  MN="$(mktemp -d)"
+  # mkpty <file> <env/redirect prefix> <code after source>: a pty script running install.sh code
+  mkpty() { printf 'cd %q\n%s INSTALL_SH_NO_MAIN=1 bash -c '"'"'source ./install.sh; %s'"'"' %s\necho "rc=$?"\nstty -a\n' "$REPO" "$2" "$3" "$4" >"$1"; }
+  ptyrun() { (sleep 2; printf '%b' "$2") | timeout 20 script -qec "bash $1" /dev/null | tr -d '\r' | sed $'s/\e\\[[0-9;]*m//g'; }
+  RA='term_setup; exec 4</dev/tty; read_answer a 4; echo "ANSWER=[$a]"'
+  mkpty "$MN/plain" "" "$RA" ""
+  out="$(ptyrun "$MN/plain" '\x03')"
+  expect_has "terminal: Ctrl+C at a question quits cleanly" "Nothing installed" "$out"
+  expect_has "terminal: Ctrl+C exits 130" "rc=130" "$out"
+  expect_has "terminal: settings are restored after Ctrl+C" " ixon" "$out"
+  out="$(ptyrun "$MN/plain" 'abc\x15xy\r')"
+  expect_has "terminal: Ctrl+U clears the answer" "ANSWER=[xy]" "$out"
+  out="$(ptyrun "$MN/plain" 'foo bar\x17baz\r')"
+  expect_has "terminal: Ctrl+W deletes the last word" "ANSWER=[foo baz]" "$out"
+  out="$(ptyrun "$MN/plain" '中\x7fok\r')"
+  expect_has "terminal: backspace over a wide character gives the right answer" "ANSWER=[ok]" "$out"
+  expect_has "terminal: backspace over a wide character erases two columns" $'\b \b\b \b' "$out"
+  mkpty "$MN/clocale" "LC_ALL=C" "$RA" ""
+  out="$(ptyrun "$MN/clocale" 'é\x7fx\r')"
+  expect_has "terminal: backspace over é works in the C locale" "ANSWER=[x]" "$out"
+  mkpty "$MN/redirected" "" "$RA" "</dev/null"
+  out="$(ptyrun "$MN/redirected" 'a\x11')"
+  expect_has "terminal: Ctrl+Q works when stdin is redirected" "Nothing installed" "$out"
+  mkpty "$MN/flush" "" 'term_setup; exec 4</dev/tty; spin "busy" sleep 5; read_answer a 4; echo "ANSWER=[$a]"' ""
+  out="$( (sleep 3; printf '\x11zz\r'; sleep 7; printf 'ok\r') | timeout 25 script -qec "bash $MN/flush" /dev/null | tr -d '\r' | sed $'s/\e\\[[0-9;]*m//g')"
+  expect_has "keys pressed during a long step are not taken as answers" "ANSWER=[ok]" "$out"
+fi
+QH3="$(mktemp -d)"; FIFO="$QH3/answers"; mkfifo "$FIFO"
+# A named pipe continues where it left off when reopened, like a terminal (a file starts over).
+{ printf '%s\n' 2 n "" "" "Pat Dev" pat@personal.test "" 3 "" pat@work.test "" "" "" s ""; sleep 20; } >"$FIFO" &
+FIFO_WRITER=$!
+out="$(HOME="$QH3" PATH="$STUB:/usr/bin:/bin" TTY_IN="$FIFO" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" \
+  bash -c 'source ./install.sh; STEPS_TODO=(G); run_step G setup_git_accounts' 2>&1 | sed $'s/\e\\[[0-9;]*m//g')"
+expect_eq "s at 'Try again?' skips adding the remaining keys" "1" "$(grep -c 'Press Enter once' <<<"$out")"
+expect_has "and says so" "skipped adding the keys" "$out"
+kill "$FIFO_WRITER" 2>/dev/null
+printf '%s\n' s >"$ANS"
+out="$(src 'STEPS_TODO=(F); f() { local a; exec 3<"$TTY_IN"; read_answer a 3 || return 1; }; run_step F f >/dev/null; [[ -e /proc/$$/fd/3 ]] && echo fd3=open || echo fd3=closed')"
+expect_has "a skipped step leaves no answer file open" "fd3=closed" "$out"
+
 # ---------------------------------------------------------------------------------
 printf '\n%d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIPPED"
 ((FAIL == 0))

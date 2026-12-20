@@ -105,7 +105,8 @@ users type**. Grep the README for `pick` and fix every reference.
 - **Prompts must be visible and validated.** Read answers from the terminal
   fd (`3` in git accounts, `4` in menus, opened from `${TTY_IN:-/dev/tty}`)
   with `read_answer VAR FD`, never `read -r -u` directly: it gives every
-  question Ctrl+Q / `q` to quit and, where `ANSWER_CAN_SKIP=1` (inside
+  question Ctrl+C / Ctrl+Q / `q` to quit (herdr keeps Ctrl+Q, so hints say
+  Ctrl+C), line editing (Backspace, Ctrl+U, Ctrl+W) and, where `ANSWER_CAN_SKIP=1` (inside
   `run_step` and item choosers), `s` to skip (returns 2, sets `ORBIT_SKIP`).
   Print the prompt with `printf` (not `read -p`), and loop until the input
   is valid (`ask … <validator>`). Required answers can't be blank. Ask every

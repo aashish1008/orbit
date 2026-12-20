@@ -42,6 +42,14 @@ mid-step.
 - Line reads only: Ctrl+Q would need Enter after it.
 - readline `bind`: not available for `read -u fd` in a script.
 
+## Follow-up (20/12/2026)
+
+herdr keeps Ctrl+Q for itself, so prompts advertise **Ctrl+C** (which already
+quit cleanly at questions); Ctrl+Q still works elsewhere. All minor review
+findings were fixed: Ctrl+U / Ctrl+W, wide-character and C-locale backspace,
+Ctrl+Q with stdin redirected, keys typed during a long step dropped, `s` at
+"Try again?" skips adding keys, the answer file closed after each step.
+
 ## Non-goals
 
 Ctrl+Q while a download or apt runs (would need every step rebuilt); Ctrl+C covers that.
