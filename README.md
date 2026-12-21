@@ -52,6 +52,7 @@
 | 11 | **Claude Code** | Anthropic's coding agent for the terminal |
 | 12 | **Claude skills** | Skill packs for Claude Code: [superpowers](https://github.com/obra/superpowers) and [Matt Pocock's skills](https://github.com/mattpocock/skills). You see every skill grouped by category, then pick the packs |
 | 13 | **Claude status line** | Five designs for the bar under Claude Code's input: model, folder, branch, context used, tokens, cost, and your 5-hour and weekly limits. You see all five, then pick one |
+| 14 | **GitHub CLI** | `gh` from GitHub's own apt repo: open pull requests, watch Actions runs and work with issues from the terminal. Log in once afterwards with `gh auth login --git-protocol ssh --skip-ssh-key` |
 
 Items install in this order, each after the things it needs. You can install everything or pick only some.
 
@@ -298,6 +299,8 @@ orbit claude-theme      # then type a number or a name, e.g. pills
 | Reload the shell (after an install or `git pull`) | `orbit --reload` |
 | Check the whole setup (shell, prompt, font, git accounts, SSH logins, folder rules) | `orbit doctor` (`--offline` skips the SSH tests) |
 | Change the Claude Code status line design | `orbit claude-theme` |
+| Open a pull request for the current branch | `gh pr create` (log in once first: `gh auth login --git-protocol ssh --skip-ssh-key`) |
+| Watch the GitHub Actions run for your last push | `gh run watch` |
 | Go to orbit | `orbit` |
 | Add something you skipped | `cd ~/orbit && ./install.sh`, then pick its number |
 
@@ -322,7 +325,7 @@ Set these before `./install.sh`, e.g. `YES=1 ./install.sh`:
 | Variable | Effect |
 |---|---|
 | `YES=1` | install everything without asking |
-| `COMPONENTS="git,zsh,miniconda"` | install only these, without asking (`git git_accounts zsh nerd_font oh_my_posh vscode windows_apps miniconda zoxide herdr claude_code claude_skills claude_statusline`) |
+| `COMPONENTS="git,zsh,miniconda"` | install only these, without asking (`git git_accounts zsh nerd_font oh_my_posh vscode windows_apps miniconda zoxide herdr claude_code claude_skills claude_statusline github_cli`) |
 | `SKILL_PACKS="superpowers,mattpocock"` | Claude skill packs to install without asking (`none` for no packs). With `YES=1` or `COMPONENTS`, both packs are installed unless this is set |
 | `CLAUDE_THEME=gauge` | Claude status line design without asking (`1`-`5` or a name). Unattended installs keep the design you already chose, or use `gruvbox` |
 | `SKIP_WINDOWS=1` | Linux only: no Windows font, VS Code or terminal changes |
@@ -352,6 +355,7 @@ Set these before `./install.sh`, e.g. `YES=1 ./install.sh`:
 | Claude skills don't show up in Claude | start a new `claude` session; check with `claude plugin list` |
 | Claude status line ✗ with "Claude Code isn't installed" | re-run `./install.sh` and pick `11 13` |
 | No 5-hour or weekly numbers in the status line | they show only on Pro, Max and Ultra plans, after Claude's first reply |
+| `gh` says "not logged in" or `orbit doctor` warns about the GitHub CLI | run `gh auth login --git-protocol ssh --skip-ssh-key` and follow the browser steps; orbit's SSH setup is reused, no new key is made |
 | herdr panes still show the old prompt | herdr keeps its panes running, so they started before the install: type `orbit --reload` in each pane, or open a new pane |
 | `claude`, `herdr` or `z` not found | open a new terminal or run `orbit --reload` |
 | A step seems stuck | big downloads (font, Miniconda) can take a few minutes; the progress bar or spinner shows it's working |

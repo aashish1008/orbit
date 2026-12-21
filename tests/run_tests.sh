@@ -548,6 +548,47 @@ out="$(HOME="$AH" PATH="$AZ:/usr/bin:/bin" TTY_IN="$ANS" INSTALL_SH_NO_MAIN=1 OR
   bash -c 'source ./install.sh; setup_git_accounts' 2>&1 | plain)"
 expect_has "installer: Azure's 'shell request failed' reply counts as a working login" "SSH login works" "$out"
 
+section "GitHub CLI (item 14)"
+GH="$(mktemp -d)"; GHL="$GH/log"; mkdir -p "$GH/bin"
+# sudo: log the command (and what is piped to tee); "installing" gh drops a gh stub on PATH.
+cat >"$GH/bin/sudo" <<STUB
+#!/bin/sh
+echo "SUDO \$*" >>"$GHL"
+[ "\$1" = tee ] && sed 's/^/TEE /' >>"$GHL"
+case "\$*" in *"apt-get install"*" gh"*) printf '#!/bin/sh\ncase "\$1" in --version) echo "gh version 9.9.9 (2026-12-01)";; *) exit 1;; esac\n' >"$GH/bin/gh"; chmod +x "$GH/bin/gh";; esac
+exit 0
+STUB
+printf '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && { shift; echo KEY >"$1"; }; shift; done\nexit 0\n' >"$GH/bin/curl"
+printf '#!/bin/sh\necho amd64\n' >"$GH/bin/dpkg"; chmod +x "$GH/bin/"*
+expect_eq "github_cli is item 14, last in the menu" "14" \
+  "$(INSTALL_SH_NO_MAIN=1 bash -c 'source ./install.sh; component_number github_cli' 2>&1)"
+out="$(HOME="$(mktemp -d)" PATH="$GH/bin:/usr/bin:/bin" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" \
+  bash -c 'source ./install.sh; install_github_cli' 2>&1 | plain)"; rc=$?
+expect_eq "install_github_cli succeeds" "0" "$rc"
+expect_has "uses GitHub's signed apt repo" "TEE deb [arch=amd64 signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" "$(cat "$GHL")"
+expect_has "installs gh with apt" "apt-get install -y -qq gh" "$(cat "$GHL")"
+expect_has "says what it installed" "installed gh version 9.9.9" "$out"
+expect_has "ends with the one-time login command" "gh auth login --git-protocol ssh --skip-ssh-key" "$out"
+: >"$GHL"
+out="$(HOME="$(mktemp -d)" PATH="$GH/bin:/usr/bin:/bin" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" \
+  bash -c 'source ./install.sh; install_github_cli' 2>&1 | plain)"
+expect_has "re-running says already installed" "GitHub CLI already installed" "$out"
+expect_eq "re-running runs no apt" "" "$(cat "$GHL")"
+printf '#!/bin/sh\ncase "$*" in --version) echo "gh version 9.9.9 (2026-12-01)";; "auth token") echo tok;; "config get -h github.com user") echo YOUR_GITHUB_USERNAME;; *) exit 1;; esac\n' >"$GH/bin/gh"
+out="$(HOME="$(mktemp -d)" PATH="$GH/bin:/usr/bin:/bin" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" \
+  bash -c 'source ./install.sh; install_github_cli' 2>&1 | plain)"
+expect_has "logged in: says so instead of the login command" "logged in to GitHub as YOUR_GITHUB_USERNAME" "$out"
+H7="$(new_home)"
+out="$(cd "$H7" && HOME="$H7" PATH="$GH/bin:$PATH" bash "$REPO/bin/orbit-doctor" --offline 2>&1 | plain)"
+expect_has "doctor: gh logged in shows the account" "gh  gh version 9.9.9 (2026-12-01), logged in as YOUR_GITHUB_USERNAME" "$out"
+printf '#!/bin/sh\ncase "$*" in --version) echo "gh version 9.9.9 (2026-12-01)";; *) exit 1;; esac\n' >"$GH/bin/gh"
+out="$(cd "$H7" && HOME="$H7" PATH="$GH/bin:$PATH" bash "$REPO/bin/orbit-doctor" --offline 2>&1 | plain)"
+expect_has "doctor: gh not logged in is a warning" "GitHub CLI isn't logged in" "$out"
+expect_has "doctor: with the login command as the fix" "gh auth login --git-protocol ssh --skip-ssh-key" "$out"
+out="$(cd "$H7" && HOME="$H7" PATH="$(tr ':' '\n' <<<"$PATH" | grep -vx "$GH/bin" | paste -sd:)" bash "$REPO/bin/orbit-doctor" --offline 2>&1 | plain)"
+command -v gh >/dev/null || expect_has "doctor: gh missing is optional" "gh not installed (optional)" "$out"
+expect_has "README lists item 14" "| 14 | **GitHub CLI** |" "$(cat README.md)"
+
 # ---------------------------------------------------------------------------------
 printf '\n%d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIPPED"
 ((FAIL == 0))

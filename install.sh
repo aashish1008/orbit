@@ -22,6 +22,7 @@
 #   COMPONENTS="zsh,git,miniconda"    install only these, without asking
 #                                     (zsh git git_accounts oh_my_posh nerd_font miniconda
 #                                      zoxide herdr claude_code claude_skills claude_statusline
+#                                      github_cli
 #                                      vscode windows_apps)
 #   SKILL_PACKS="superpowers,mattpocock"  Claude skill packs to install without asking (or "none")
 #   CLAUDE_THEME=gauge                Claude status line theme without asking (1-5 or a name)
@@ -750,6 +751,45 @@ install_zoxide() {
   log_ok "installed $(zoxide --version)"
 }
 
+# ---------- GitHub CLI ------------------------------------------------------------
+# gh from GitHub's own apt repo (Ubuntu's package is often far behind). Install only:
+# the login is one browser step the user runs once, so the install stays unattended.
+GH_LOGIN_CMD="gh auth login --git-protocol ssh --skip-ssh-key"
+GH_KEYRING=/etc/apt/keyrings/githubcli-archive-keyring.gpg
+
+gh_login_status() {
+  local user
+  if gh auth token >/dev/null 2>&1; then
+    user="$(gh config get -h github.com user 2>/dev/null)"
+    log_ok "logged in to GitHub${user:+ as $user}"
+  else
+    log_info "log in once (opens your browser; uses your SSH setup, no new key):"
+    log_info "  $GH_LOGIN_CMD"
+  fi
+}
+
+install_github_cli() {
+  if have gh; then
+    log_ok "GitHub CLI already installed ($(gh --version | head -1))"
+    gh_login_status; return 0
+  fi
+  local key; key="$(mktemp)"
+  download https://cli.github.com/packages/githubcli-archive-keyring.gpg "$key" "GitHub CLI signing key" \
+    || { rm -f "$key"; return 1; }
+  sudo install -d -m 755 /etc/apt/keyrings /etc/apt/sources.list.d \
+    && sudo install -m 644 "$key" "$GH_KEYRING" \
+    || { rm -f "$key"; log_err "could not add GitHub's signing key (needs sudo)"; return 1; }
+  rm -f "$key"
+  echo "deb [arch=$(dpkg --print-architecture) signed-by=$GH_KEYRING] https://cli.github.com/packages stable main" \
+    | sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null || return 1
+  spin "updating package lists" sudo apt-get update -qq || return 1
+  spin "installing gh with apt" sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gh \
+    || { log_err "apt could not install gh"; log_info "re-run ./install.sh and pick $(component_number github_cli)"; return 1; }
+  hash -r
+  log_ok "installed $(gh --version | head -1)"
+  gh_login_status
+}
+
 # ---------- 8. herdr -----------------------------------------------------------
 install_herdr() {
   if have herdr; then log_ok "herdr already installed"; return 0; fi
@@ -1026,13 +1066,14 @@ configure_windows_apps() {
 #   git -> git_accounts (needs git; asks its questions early so the rest runs unattended)
 #   nerd_font -> oh_my_posh (icons) ; nerd_font + vscode -> windows_apps (sets both to the font)
 #   claude_code -> claude_skills, claude_statusline (both change Claude Code)
-COMPONENT_KEYS=(git git_accounts zsh nerd_font oh_my_posh vscode windows_apps miniconda zoxide herdr claude_code claude_skills claude_statusline)
+#   github_cli last: needs only git (always first); last keeps items 1-13 numbered as before
+COMPONENT_KEYS=(git git_accounts zsh nerd_font oh_my_posh vscode windows_apps miniconda zoxide herdr claude_code claude_skills claude_statusline github_cli)
 declare -A COMPONENT_NAME=(
   [zsh]="zsh"                 [git]="Git"                  [git_accounts]="Git accounts (SSH)"
   [oh_my_posh]="oh-my-posh"   [nerd_font]="Nerd Font"      [miniconda]="Miniconda"
   [zoxide]="zoxide"           [herdr]="herdr"              [claude_code]="Claude Code"
   [vscode]="VS Code"          [windows_apps]="Terminal look"  [claude_skills]="Claude skills"
-  [claude_statusline]="Claude status line"
+  [claude_statusline]="Claude status line"  [github_cli]="GitHub CLI"
 )
 declare -A COMPONENT_DESC=(
   [zsh]="Zsh as your default shell, with autosuggestions and syntax highlighting"
@@ -1046,6 +1087,7 @@ declare -A COMPONENT_DESC=(
   [claude_code]="Anthropic's coding agent for the terminal"
   [claude_skills]="Skill packs for Claude Code: superpowers, Matt Pocock (you pick)"
   [claude_statusline]="5 designs for Claude Code's bottom bar: model, context, cost, limits (you pick)"
+  [github_cli]="gh: pull requests, Actions runs and issues from the terminal"
   [vscode]="VS Code on Windows + WSL, Python and Jupyter extensions"
   [windows_apps]="Set Windows Terminal + VS Code to the Nerd Font and Gruvbox colours"
 )
@@ -1056,6 +1098,7 @@ declare -A COMPONENT_FN=(
   [vscode]=install_vscode           [windows_apps]=configure_windows_apps
   [claude_skills]=install_claude_skills
   [claude_statusline]=install_claude_statusline
+  [github_cli]=install_github_cli
 )
 declare -A COMPONENT_WINDOWS_ONLY=([vscode]=1 [windows_apps]=1)
 declare -A SELECTED=()
