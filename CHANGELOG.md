@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.0 (17/12/2026)
+## 1.1.0 (21/12/2026)
 
 - Prompt: shows which git account the repo uses, as `Your Name (label)` (e.g. `personal` or `work`), matched from `~/.config/git/accounts`
 - Prompt: today's date (DD/MM/YYYY) on the right of the input line, under the time
