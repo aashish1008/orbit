@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016  # many tests pass code to bash -c / zsh -c in single quotes on purpose
 # ------------------------------------------------------------------------------
 # orbit tests: run locally (bash tests/run_tests.sh) and in GitHub Actions.
 # Everything runs in throwaway HOME folders; your real config is never touched.
@@ -280,6 +281,10 @@ expect_eq "orbit claude-theme N switches the theme" "theme=table" "$(conf_theme)
 printf '%s\n' x 3 >"$ANS"
 env HOME="$H" XDG_CONFIG_HOME="$H/.config" zsh -ic 'orbit claude-theme' <"$ANS" >/dev/null 2>&1
 expect_eq "orbit claude-theme asks and switches" "theme=pills" "$(conf_theme)"
+printf '%s\n' q >"$ANS"
+out="$(env HOME="$H" XDG_CONFIG_HOME="$H/.config" zsh -ic 'orbit claude-theme' <"$ANS" 2>&1)"
+expect_has "orbit claude-theme: q cancels" "Cancelled" "$out"
+expect_eq "orbit claude-theme: cancelling changes nothing" "theme=pills" "$(conf_theme)"
 H3="$(new_home)"
 out="$(cd "$H3" && HOME="$H3" PATH="$CSTUB:$PATH" bash "$REPO/bin/orbit-doctor" --offline 2>&1 | plain)"
 expect_has "doctor: status line not set up is optional" "Claude status line not set up (optional" "$out"
@@ -295,7 +300,6 @@ section "Claude status line: review fixes"
 SLH="$(mktemp -d)"; mkdir -p "$SLH/repo" "$SLH/.claude" "$SLH/bin"
 git -C "$SLH/repo" init -q -b main; git -C "$SLH/repo" -c user.name=T -c user.email=t@t.test commit -q --allow-empty -m init
 REALGIT="$(command -v git)"
-# shellcheck disable=SC2016  # $* and $@ belong to the stub script, not this one
 printf '#!/bin/sh\necho "$*" >>"%s/git.log"\ncase "$*" in *status*) [ -n "$SLOW_STATUS" ] && sleep 3;; esac\nexec "%s" "$@"\n' "$SLH" "$REALGIT" >"$SLH/bin/git"
 chmod +x "$SLH/bin/git"
 printf '{"model":{"display_name":"Opus 5.5"},"workspace":{"current_dir":"%s"}}' "$SLH/repo" >"$SLH/in.json"
@@ -399,6 +403,134 @@ expect_has "installer names the currency in use" "costs show in S\$" "$out"
 expect_eq "unattended install reads a theme line with spaces" "pills" \
   "$(printf 'theme = pills\n' >"$H4/.config/orbit/claude-statusline.conf"; env HOME="$H4" XDG_CONFIG_HOME="$H4/.config" PATH="$CSTUB:$PATH" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" YES=1 \
      bash -c 'source ./install.sh; choose_claude_theme; install_claude_statusline' >/dev/null 2>&1; HOME="$H4" XDG_CONFIG_HOME="$H4/.config" python3 claude/statusline.py --current)"
+
+section "Installer: quit (q / Ctrl+Q) and skip (s) at any question"
+QH="$(mktemp -d)"
+src() {  # src '<code>': run code with install.sh sourced, answers from $ANS, in a temp HOME
+  env HOME="$QH" XDG_CONFIG_HOME="$QH/.config" TTY_IN="$ANS" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" \
+    bash -c "source ./install.sh; $1" 2>&1
+}
+printf '%s\n' q >"$ANS"; out="$(src 'choose_claude_theme; echo AFTER')"; rc=$?
+expect_eq "q at the theme question quits (exit 0)" "0" "$rc"
+expect_has "q before installing says nothing was installed" "Nothing installed" "$(plain <<<"$out")"
+expect_fails "q stops right there" grep -q AFTER <<<"$out"
+printf '%s\n' $'\x11' >"$ANS"; out="$(src 'choose_claude_theme; echo AFTER')"; rc=$?
+expect_eq "Ctrl+Q at the theme question quits" "0 no-after" "$rc $(grep -q AFTER <<<"$out" && echo after || echo no-after)"
+printf '%s\n' s >"$ANS"; out="$(src 'SELECTED[claude_statusline]=1; choose_claude_theme; echo "sel=${SELECTED[claude_statusline]:-none} skip=${SKIPPED[claude_statusline]:-0}"')"
+expect_has "s at the theme question skips the status line" "sel=none skip=1" "$out"
+printf '%s\n' s >"$ANS"; out="$(src 'SELECTED[claude_skills]=1; choose_skill_packs; echo "sel=${SELECTED[claude_skills]:-none} skip=${SKIPPED[claude_skills]:-0}"')"
+expect_has "s at the skill packs question skips the skills" "sel=none skip=1" "$out"
+printf '%s\n' n 1 $'\x11' >"$ANS"; out="$(src 'detect_env >/dev/null; choose_components; echo AFTER')"; rc=$?
+expect_eq "Ctrl+Q at 'Install these?' quits" "0 no-after" "$rc $(grep -q AFTER <<<"$out" && echo after || echo no-after)"
+printf '%s\n' q >"$ANS"
+out="$(src 'exec 3<"$TTY_IN"; STEP_RESULTS=("✓ Git"); STEPS_TODO=(Fake Later); fake() { local a; read_answer a 3; }; run_step Fake fake; echo AFTER')"; rc=$?
+out="$(plain <<<"$out")"
+expect_eq "q inside a step quits (exit 0)" "0" "$rc"
+expect_has "quit summary keeps what was done" "✓ Git" "$out"
+expect_has "quit summary marks the current step stopped" "Fake (stopped)" "$out"
+expect_has "quit summary lists what wasn't started" "Later (not started)" "$out"
+printf '%s\n' s y >"$ANS"
+out="$(src 'exec 3<"$TTY_IN"; STEPS_TODO=(Fake Next); fake() { local a; read_answer a 3 || return 1; }; nxt() { local a; read_answer a 3; echo "next-skip=$ORBIT_SKIP"; }; run_step Fake fake; run_step Next nxt; printf "%s\n" "${STEP_RESULTS[@]}"')"
+out="$(plain <<<"$out")"
+expect_has "s inside a step marks it skipped" "Fake (skipped)" "$out"
+expect_has "a skip doesn't leak into the next step" "next-skip=0" "$out"
+printf '%s\n' 2 n s >"$ANS"
+HOME="$QH" git config --global user.name "Pat Dev"; before="$(cat "$QH/.gitconfig")"
+out="$(src 'STEPS_TODO=("Git accounts (SSH)"); run_step "Git accounts (SSH)" setup_git_accounts; printf "%s\n" "${STEP_RESULTS[@]}"')"
+expect_has "s in the git account questions skips the step" "Git accounts (SSH) (skipped)" "$(plain <<<"$out")"
+expect_eq "skipping git accounts leaves git and SSH settings alone" "$before|no-accounts|no-ssh" \
+  "$(cat "$QH/.gitconfig")|$([[ -e "$QH/.config/git/accounts" ]] && echo accounts || echo no-accounts)|$([[ -e "$QH/.ssh/config" ]] && echo ssh || echo no-ssh)"
+printf '%s\n' 2 n q >"$ANS"
+src 'STEPS_TODO=("Git accounts (SSH)"); run_step "Git accounts (SSH)" setup_git_accounts' >/dev/null; rc=$?
+expect_eq "q in the git account questions quits and changes nothing" "0|$before|no-accounts" \
+  "$rc|$(cat "$QH/.gitconfig")|$([[ -e "$QH/.config/git/accounts" ]] && echo accounts || echo no-accounts)"
+out="$(timeout -s INT --preserve-status 1 env HOME="$QH" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" \
+  bash -c 'source ./install.sh; term_setup; STEPS_TODO=(Slow After); run_step Slow sleep 5' 2>&1)"; rc=$?
+expect_eq "Ctrl+C during a step stops with exit 130" "130" "$rc"
+expect_has "Ctrl+C prints the summary" "After (not started)" "$(plain <<<"$out")"
+
+if command -v script >/dev/null; then
+  # A real (pseudo) terminal: keys are read one by one.
+  PTYS="$(mktemp)"
+  printf 'cd %q\nINSTALL_SH_NO_MAIN=1 bash -c '"'"'source ./install.sh; term_setup; exec 4</dev/tty; read_answer a 4; echo "ANSWER=[$a]"'"'"'\nstty -a\n' "$REPO" >"$PTYS"
+  pty() { (sleep 2; printf '%b' "$1") | timeout 15 script -qec "bash $PTYS" /dev/null | tr -d '\r' | sed $'s/\e\\[[0-9;]*m//g'; }
+  out="$(pty 'ab\x7fc\r')"
+  expect_has "terminal: typing and backspace give the right answer" "ANSWER=[ac]" "$out"
+  out="$(pty '1\x1b[A\r')"
+  expect_has "terminal: arrow keys are ignored and Enter still submits" "ANSWER=[1]" "$out"
+  out="$(pty 'ab\x11')"
+  expect_has "terminal: Ctrl+Q quits at once, without Enter" "Nothing installed" "$out"
+  expect_fails "terminal: Ctrl+Q leaves no answer behind" grep -q 'ANSWER=' <<<"$out"
+  expect_has "terminal: settings are restored after quitting" " ixon" "$out"
+else
+  skip "terminal key tests" "script (util-linux) not installed"
+fi
+
+section "Installer quit/skip: review fixes"
+QH2="$(mktemp -d)"
+printf '%s\n' 2 n "" "" "Pat Dev" pat@personal.test "" "" "" pat@work.test "" q >"$ANS"
+env HOME="$QH2" TTY_IN="$ANS" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" \
+  bash -c 'source ./install.sh; STEPS_TODO=(G); run_step G setup_git_accounts' >/dev/null 2>&1
+expect_eq "quitting in account 2's questions creates no SSH keys" "" "$(find "$QH2/.ssh" -name 'id_*' 2>/dev/null)"
+expect_fails "quitting in account 2's questions creates no repo folder" test -d "$QH2/work"
+if command -v script >/dev/null; then
+  ZS="$(mktemp -d)"; printf '#!/bin/sh\necho STUBZSH; stty -a\n' >"$ZS/zsh"; chmod +x "$ZS/zsh"
+  printf 'cd %q\nPATH=%q:$PATH INSTALL_SH_NO_MAIN=1 bash -c '"'"'source ./install.sh; term_setup; reload_shell'"'"'\n' "$REPO" "$ZS" >"$ZS/run"
+  out="$(timeout 15 script -qec "bash $ZS/run" /dev/null </dev/null | tr -d '\r')"
+  expect_has "the reloaded shell starts" "STUBZSH" "$out"
+  expect_fails "the reloaded shell gets the terminal's flow control back" grep -q -- '-ixon' <<<"$out"
+  SP="$(mktemp -d)"
+  printf 'cd %q\nINSTALL_SH_NO_MAIN=1 bash -c '"'"'source ./install.sh; term_setup; STEPS_TODO=(Slow); run_step Slow spin "slow thing" nohup sleep 30.77'"'"'\n' "$REPO" >"$SP/run"
+  (sleep 3; printf '\x03') | timeout 15 script -qec "bash $SP/run" /dev/null >/dev/null 2>&1
+  expect_fails "Ctrl+C during a spinner stops the command too" pgrep -f 'sleep 30.77'
+  pkill -f 'sleep 30.77' 2>/dev/null
+  printf 'cd %q\nINSTALL_SH_NO_MAIN=1 bash -c '"'"'source ./install.sh; exec 3</dev/tty; ask v "Name"; echo "rc=$?"'"'"'\n' "$REPO" >"$SP/eof"
+  out="$( (sleep 2; printf '\x04') | timeout 15 script -qec "bash $SP/eof" /dev/null | tr -d '\r')"
+  expect_has "Ctrl+D (end of input) at a question returns instead of asking forever" "rc=1" "$out"
+fi
+
+section "Installer quit/skip: Ctrl+C at questions and minor fixes"
+expect_has "the menu offers Ctrl+C to quit (works in herdr too)" "Ctrl+C to quit" "$(grep -o 'install everything in this list?[^"]*' install.sh)"
+if command -v script >/dev/null; then
+  MN="$(mktemp -d)"
+  # mkpty <file> <env/redirect prefix> <code after source>: a pty script running install.sh code
+  mkpty() { printf 'cd %q\n%s INSTALL_SH_NO_MAIN=1 bash -c '"'"'source ./install.sh; %s'"'"' %s\necho "rc=$?"\nstty -a\n' "$REPO" "$2" "$3" "$4" >"$1"; }
+  ptyrun() { (sleep 2; printf '%b' "$2") | timeout 20 script -qec "bash $1" /dev/null | tr -d '\r' | sed $'s/\e\\[[0-9;]*m//g'; }
+  RA='term_setup; exec 4</dev/tty; read_answer a 4; echo "ANSWER=[$a]"'
+  mkpty "$MN/plain" "" "$RA" ""
+  out="$(ptyrun "$MN/plain" '\x03')"
+  expect_has "terminal: Ctrl+C at a question quits cleanly" "Nothing installed" "$out"
+  expect_has "terminal: Ctrl+C exits 130" "rc=130" "$out"
+  expect_has "terminal: settings are restored after Ctrl+C" " ixon" "$out"
+  out="$(ptyrun "$MN/plain" 'abc\x15xy\r')"
+  expect_has "terminal: Ctrl+U clears the answer" "ANSWER=[xy]" "$out"
+  out="$(ptyrun "$MN/plain" 'foo bar\x17baz\r')"
+  expect_has "terminal: Ctrl+W deletes the last word" "ANSWER=[foo baz]" "$out"
+  out="$(ptyrun "$MN/plain" '中\x7fok\r')"
+  expect_has "terminal: backspace over a wide character gives the right answer" "ANSWER=[ok]" "$out"
+  expect_has "terminal: backspace over a wide character erases two columns" $'\b \b\b \b' "$out"
+  mkpty "$MN/clocale" "LC_ALL=C" "$RA" ""
+  out="$(ptyrun "$MN/clocale" 'é\x7fx\r')"
+  expect_has "terminal: backspace over é works in the C locale" "ANSWER=[x]" "$out"
+  mkpty "$MN/redirected" "" "$RA" "</dev/null"
+  out="$(ptyrun "$MN/redirected" 'a\x11')"
+  expect_has "terminal: Ctrl+Q works when stdin is redirected" "Nothing installed" "$out"
+  mkpty "$MN/flush" "" 'term_setup; exec 4</dev/tty; spin "busy" sleep 5; read_answer a 4; echo "ANSWER=[$a]"' ""
+  out="$( (sleep 3; printf '\x11zz\r'; sleep 7; printf 'ok\r') | timeout 25 script -qec "bash $MN/flush" /dev/null | tr -d '\r' | sed $'s/\e\\[[0-9;]*m//g')"
+  expect_has "keys pressed during a long step are not taken as answers" "ANSWER=[ok]" "$out"
+fi
+QH3="$(mktemp -d)"; FIFO="$QH3/answers"; mkfifo "$FIFO"
+# A named pipe continues where it left off when reopened, like a terminal (a file starts over).
+{ printf '%s\n' 2 n "" "" "Pat Dev" pat@personal.test "" 3 "" pat@work.test "" "" "" s ""; sleep 20; } >"$FIFO" &
+FIFO_WRITER=$!
+out="$(HOME="$QH3" PATH="$STUB:/usr/bin:/bin" TTY_IN="$FIFO" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" \
+  bash -c 'source ./install.sh; STEPS_TODO=(G); run_step G setup_git_accounts' 2>&1 | sed $'s/\e\\[[0-9;]*m//g')"
+expect_eq "s at 'Try again?' skips adding the remaining keys" "1" "$(grep -c 'Press Enter once' <<<"$out")"
+expect_has "and says so" "skipped adding the keys" "$out"
+kill "$FIFO_WRITER" 2>/dev/null
+printf '%s\n' s >"$ANS"
+out="$(src 'STEPS_TODO=(F); f() { local a; exec 3<"$TTY_IN"; read_answer a 3 || return 1; }; run_step F f >/dev/null; [[ -e /proc/$$/fd/3 ]] && echo fd3=open || echo fd3=closed')"
+expect_has "a skipped step leaves no answer file open" "fd3=closed" "$out"
 
 # ---------------------------------------------------------------------------------
 printf '\n%d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIPPED"

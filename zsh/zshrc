@@ -126,9 +126,10 @@ _orbit_claude_theme() {
   if [[ -z "$pick" ]]; then
     python3 "$sl" --list || return 1
     while true; do
-      printf '  Which one? (1-%d or a name): ' ${#names}
+      printf '  Which one? (1-%d or a name, q to cancel): ' ${#names}
       read -r pick || return 1
       pick="${pick//[[:space:]]/}"
+      [[ "${pick:l}" == (q|quit) ]] && { print "  Cancelled; nothing changed."; return 0; }
       [[ "$pick" == <1-> && "$pick" -ge 1 && "$pick" -le ${#names} ]] && break
       (( ${names[(Ie)$pick]} )) && break
       print -u2 "  '$pick' isn't one of 1-${#names} or ${(j:, :)names}"
