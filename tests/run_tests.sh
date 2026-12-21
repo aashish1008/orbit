@@ -532,6 +532,22 @@ printf '%s\n' s >"$ANS"
 out="$(src 'STEPS_TODO=(F); f() { local a; exec 3<"$TTY_IN"; read_answer a 3 || return 1; }; run_step F f >/dev/null; [[ -e /proc/$$/fd/3 ]] && echo fd3=open || echo fd3=closed')"
 expect_has "a skipped step leaves no answer file open" "fd3=closed" "$out"
 
+section "SSH login check: Azure DevOps"
+AZ="$(mktemp -d)"
+# Azure DevOps accepts the key, then refuses a shell: that reply means the login works.
+printf '#!/bin/sh\necho "shell request failed on channel 0" >&2; exit 1\n' >"$AZ/ssh"
+printf '#!/bin/sh\nexit 0\n' >"$AZ/ssh-keyscan"; chmod +x "$AZ/ssh" "$AZ/ssh-keyscan"
+H6="$(new_home)"; ssh-keygen -q -t ed25519 -N "" -f "$H6/.ssh/id_w" >/dev/null
+sed -i 's/|github.com|github-work|/|ssh.dev.azure.com|ssh.dev.azure.com|/' "$H6/.config/git/accounts"
+out="$(cd "$H6" && HOME="$H6" PATH="$AZ:$PATH" bash "$REPO/bin/orbit-doctor" 2>&1 | plain)"
+expect_has "doctor: Azure's 'shell request failed' reply counts as a working login" "SSH login works" "$(grep -A4 '^  work' <<<"$out")"
+expect_fails "doctor: no SSH login failure for Azure" grep -q 'SSH login failed: shell request' <<<"$out"
+AH="$(mktemp -d)"
+printf '%s\n' 1 n "" 3 "Pat Dev" pat@work.test "" "" >"$ANS"
+out="$(HOME="$AH" PATH="$AZ:/usr/bin:/bin" TTY_IN="$ANS" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" \
+  bash -c 'source ./install.sh; setup_git_accounts' 2>&1 | plain)"
+expect_has "installer: Azure's 'shell request failed' reply counts as a working login" "SSH login works" "$out"
+
 # ---------------------------------------------------------------------------------
 printf '\n%d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIPPED"
 ((FAIL == 0))

@@ -633,7 +633,9 @@ setup_git_accounts() {
         ORBIT_SKIP=0; log_warn "skipped adding the keys; add them later and test with: ssh -T git@<host>"; skip_keys=1; break; }
       local out
       out="$(ssh -T -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 "git@$alias" 2>&1 <&3)"
-      if grep -qiE "successfully authenticated|welcome to gitlab|authenticated via|shell access is not supported" <<<"$out"; then
+      # Each host says "you are in" differently; Azure DevOps accepts the key, then
+      # refuses a shell ("shell request failed on channel 0"). A wrong key gets "Permission denied".
+      if grep -qiE "successfully authenticated|welcome to gitlab|authenticated via|shell access is not supported|shell request failed on channel" <<<"$out"; then
         log_ok "$label: SSH login works ($(head -1 <<<"$out" | tr -d '\r'))"
         break
       fi
