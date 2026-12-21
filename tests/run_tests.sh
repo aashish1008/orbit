@@ -7,6 +7,8 @@
 # locally (its checks are skipped when it's missing) and required in CI.
 # ------------------------------------------------------------------------------
 set -uo pipefail
+# CI runners set these to their own folders; every test uses a temp HOME instead.
+unset XDG_CONFIG_HOME XDG_CACHE_HOME
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO" || exit 1
@@ -461,7 +463,7 @@ if command -v script >/dev/null; then
   out="$(pty 'ab\x11')"
   expect_has "terminal: Ctrl+Q quits at once, without Enter" "Nothing installed" "$out"
   expect_fails "terminal: Ctrl+Q leaves no answer behind" grep -q 'ANSWER=' <<<"$out"
-  expect_has "terminal: settings are restored after quitting" " ixon" "$out"
+  check "terminal: settings are restored after quitting" grep -Eq '(^|[[:space:]])ixon' <<<"$out"  # stty may wrap ixon to a line start
 else
   skip "terminal key tests" "script (util-linux) not installed"
 fi
@@ -501,7 +503,7 @@ if command -v script >/dev/null; then
   out="$(ptyrun "$MN/plain" '\x03')"
   expect_has "terminal: Ctrl+C at a question quits cleanly" "Nothing installed" "$out"
   expect_has "terminal: Ctrl+C exits 130" "rc=130" "$out"
-  expect_has "terminal: settings are restored after Ctrl+C" " ixon" "$out"
+  check "terminal: settings are restored after Ctrl+C" grep -Eq '(^|[[:space:]])ixon' <<<"$out"  # stty may wrap ixon to a line start
   out="$(ptyrun "$MN/plain" 'abc\x15xy\r')"
   expect_has "terminal: Ctrl+U clears the answer" "ANSWER=[xy]" "$out"
   out="$(ptyrun "$MN/plain" 'foo bar\x17baz\r')"
