@@ -63,13 +63,14 @@ WSL (they show "will be skipped: not on WSL").
 current order and the reasons:
 
 ```
-git → git_accounts → zsh → nerd_font → oh_my_posh → vscode → windows_apps → miniconda → zoxide → herdr → claude_code → claude_skills → claude_statusline
+git → git_accounts → zsh → nerd_font → oh_my_posh → vscode → windows_apps → miniconda → zoxide → herdr → claude_code → claude_skills → claude_statusline → github_cli
 ```
 
 - `git_accounts` needs git and asks its questions early, so the rest runs unattended.
 - `oh_my_posh` needs the font for icons.
 - `windows_apps` sets Windows Terminal **and** VS Code to the font, so it needs `nerd_font` and `vscode`.
 - `claude_skills` installs Claude Code plugins, and `claude_statusline` sets Claude Code's status line, so both need `claude_code`.
+- `github_cli` needs only git; it is last so items 1–13 keep their numbers.
 
 ### Adding or reordering a component
 

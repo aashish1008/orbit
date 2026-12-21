@@ -181,6 +181,17 @@ check_tools() {
       skip "$t not installed (optional)"
     fi
   done
+  if have gh; then   # the login is read locally (no network), so --offline works too
+    v="$(gh --version 2>/dev/null | head -1)"
+    if gh auth token >/dev/null 2>&1; then
+      local gh_user; gh_user="$(gh config get -h github.com user 2>/dev/null)"
+      ok "gh  $c_gray$v${gh_user:+, logged in as $gh_user}$c_reset"
+    else
+      warn "GitHub CLI isn't logged in"; fix "gh auth login --git-protocol ssh --skip-ssh-key"
+    fi
+  else
+    skip "gh not installed (optional)"
+  fi
   if have claude; then
     local sl="$SELF_DIR/../claude/statusline.py" conf="${XDG_CONFIG_HOME:-$HOME/.config}/orbit/claude-statusline.conf"
     if python3 "$sl" --check 2>/dev/null; then
