@@ -52,7 +52,7 @@
 | 11 | **Claude Code** | Anthropic's coding agent for the terminal |
 | 12 | **Claude skills** | Skill packs for Claude Code: [superpowers](https://github.com/obra/superpowers) and [Matt Pocock's skills](https://github.com/mattpocock/skills). You see every skill grouped by category, then pick the packs |
 | 13 | **Claude status line** | Five designs for the bar under Claude Code's input: model, folder, branch, context used, tokens, cost, and your 5-hour and weekly limits. You see all five, then pick one |
-| 14 | **GitHub CLI** | `gh` from GitHub's own apt repo: open pull requests, watch Actions runs and work with issues from the terminal. Log in once afterwards with `gh auth login --git-protocol ssh --skip-ssh-key` |
+| 14 | **GitHub CLI** | `gh` from GitHub's own apt repo: open pull requests, watch Actions runs and work with issues from the terminal. Offers to log you in to GitHub in your browser at the end (uses your SSH setup, no new key) |
 
 Items install in this order, each after the things it needs. You can install everything or pick only some.
 
@@ -138,9 +138,10 @@ Extract the zip and double-click **`Install-Orbit.cmd`**. It copies orbit into `
    - For Azure DevOps, go to **User settings → SSH public keys → New Key**.
 5. **Claude skills** (if picked): a list of every skill, grouped by category (AI engineering, planning, system design, git, testing, productivity), then which packs to install: `1 2`, `all` or `none`.
 6. **Claude status line** (if picked): the five designs with sample numbers, then `Which one? (1-5)`.
-7. **Changed your mind?** At any question, **Ctrl+C** (or typing `q`) quits and shows what was done so far; Ctrl+Q works too outside herdr. At an item's own questions (skill packs, status line design, git accounts), typing `s` skips just that item and the install carries on with the rest. Ctrl+C while something installs also stops cleanly, including the command behind the spinner. While typing an answer, Backspace, Ctrl+U (clear) and Ctrl+W (delete word) work.
-8. **Progress:** big downloads show a progress bar, and slow steps show a spinner with a timer.
-9. **Summary:** ✓ installed, ✗ failed, – not selected or skipped.
+7. **GitHub CLI** (if picked and you're not logged in yet): `Log in to GitHub with gh now?` Press Enter for yes. At the end of that step `gh` shows a one-time code and opens github.com in your Windows browser: sign in (orbit names the GitHub account from your git accounts), enter the code, and you're done. It uses your SSH setup and makes no new key. Answer `n` to log in later with `gh auth login --git-protocol ssh --skip-ssh-key`.
+8. **Changed your mind?** At any question, **Ctrl+C** (or typing `q`) quits and shows what was done so far; Ctrl+Q works too outside herdr. At an item's own questions (skill packs, status line design, GitHub login, git accounts), typing `s` skips just that item and the install carries on with the rest. Ctrl+C while something installs also stops cleanly, including the command behind the spinner. While typing an answer, Backspace, Ctrl+U (clear) and Ctrl+W (delete word) work.
+9. **Progress:** big downloads show a progress bar, and slow steps show a spinner with a timer.
+10. **Summary:** ✓ installed, ✗ failed, – not selected or skipped.
 
 ---
 
@@ -299,7 +300,8 @@ orbit claude-theme      # then type a number or a name, e.g. pills
 | Reload the shell (after an install or `git pull`) | `orbit --reload` |
 | Check the whole setup (shell, prompt, font, git accounts, SSH logins, folder rules) | `orbit doctor` (`--offline` skips the SSH tests) |
 | Change the Claude Code status line design | `orbit claude-theme` |
-| Open a pull request for the current branch | `gh pr create` (log in once first: `gh auth login --git-protocol ssh --skip-ssh-key`) |
+| Open a pull request for the current branch | `gh pr create` |
+| Log in to another GitHub account, then switch between them | `gh auth login --git-protocol ssh --skip-ssh-key`, then `gh auth switch` |
 | Watch the GitHub Actions run for your last push | `gh run watch` |
 | Go to orbit | `orbit` |
 | Add something you skipped | `cd ~/orbit && ./install.sh`, then pick its number |
@@ -327,6 +329,7 @@ Set these before `./install.sh`, e.g. `YES=1 ./install.sh`:
 | `YES=1` | install everything without asking |
 | `COMPONENTS="git,zsh,miniconda"` | install only these, without asking (`git git_accounts zsh nerd_font oh_my_posh vscode windows_apps miniconda zoxide herdr claude_code claude_skills claude_statusline github_cli`) |
 | `SKILL_PACKS="superpowers,mattpocock"` | Claude skill packs to install without asking (`none` for no packs). With `YES=1` or `COMPONENTS`, both packs are installed unless this is set |
+| `GH_LOGIN=1` | log in to GitHub with `gh` without asking (`0` = don't). Unattended installs don't log in unless this is `1` |
 | `CLAUDE_THEME=gauge` | Claude status line design without asking (`1`-`5` or a name). Unattended installs keep the design you already chose, or use `gruvbox` |
 | `SKIP_WINDOWS=1` | Linux only: no Windows font, VS Code or terminal changes |
 | `SKIP_TERMINAL_THEME=1` | set the font in Windows Terminal but keep your colours |

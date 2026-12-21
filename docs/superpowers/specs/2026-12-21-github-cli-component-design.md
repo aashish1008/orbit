@@ -37,3 +37,14 @@ terminal.
   browser login at the end: convenient, but needs someone at the keyboard.
 - GitHub's apt repo (picked) vs Ubuntu's `gh` package (old) vs the release
   tarball (no updates through apt).
+
+## Change (21/12/2026): log in during the install
+
+Asked by the user after trying it: the installer now offers the login. An
+early question (`Log in to GitHub with gh now?`, Enter = yes, `s` skips the
+item, `GH_LOGIN=1/0` answers it) sets `GH_LOGIN_WANTED`; at the end of the step
+`gh auth login --hostname github.com --git-protocol ssh --skip-ssh-key --web`
+runs on the terminal, with `GH_BROWSER` set to Windows' URL handler on WSL.
+It names the first github.com account from the git accounts file. Not asked
+when already logged in or unattended. A failed login doesn't fail the step.
+One account only; more with `gh auth login` and `gh auth switch`.
