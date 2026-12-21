@@ -560,9 +560,12 @@ exit 0
 STUB
 printf '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && { shift; echo KEY >"$1"; }; shift; done\nexit 0\n' >"$GH/bin/curl"
 printf '#!/bin/sh\necho amd64\n' >"$GH/bin/dpkg"; chmod +x "$GH/bin/"*
+# /usr/bin and /bin without a real gh (this machine or CI may have one), for PATH below.
+NOGH="$GH/nogh"; mkdir -p "$NOGH"
+for f in /usr/bin/* /bin/*; do b="${f##*/}"; [[ "$b" == gh || -e "$NOGH/$b" ]] || ln -s "$f" "$NOGH/$b"; done
 expect_eq "github_cli is item 14, last in the menu" "14" \
   "$(INSTALL_SH_NO_MAIN=1 bash -c 'source ./install.sh; component_number github_cli' 2>&1)"
-out="$(HOME="$(mktemp -d)" PATH="$GH/bin:/usr/bin:/bin" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" \
+out="$(HOME="$(mktemp -d)" PATH="$GH/bin:$NOGH" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" \
   bash -c 'source ./install.sh; install_github_cli' 2>&1 | plain)"; rc=$?
 expect_eq "install_github_cli succeeds" "0" "$rc"
 expect_has "uses GitHub's signed apt repo" "TEE deb [arch=amd64 signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" "$(cat "$GHL")"
@@ -570,24 +573,64 @@ expect_has "installs gh with apt" "apt-get install -y -qq gh" "$(cat "$GHL")"
 expect_has "says what it installed" "installed gh version 9.9.9" "$out"
 expect_has "ends with the one-time login command" "gh auth login --git-protocol ssh --skip-ssh-key" "$out"
 : >"$GHL"
-out="$(HOME="$(mktemp -d)" PATH="$GH/bin:/usr/bin:/bin" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" \
+out="$(HOME="$(mktemp -d)" PATH="$GH/bin:$NOGH" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" \
   bash -c 'source ./install.sh; install_github_cli' 2>&1 | plain)"
 expect_has "re-running says already installed" "GitHub CLI already installed" "$out"
 expect_eq "re-running runs no apt" "" "$(cat "$GHL")"
 printf '#!/bin/sh\ncase "$*" in --version) echo "gh version 9.9.9 (2026-12-01)";; "auth token") echo tok;; "config get -h github.com user") echo YOUR_GITHUB_USERNAME;; *) exit 1;; esac\n' >"$GH/bin/gh"
-out="$(HOME="$(mktemp -d)" PATH="$GH/bin:/usr/bin:/bin" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" \
+out="$(HOME="$(mktemp -d)" PATH="$GH/bin:$NOGH" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" \
   bash -c 'source ./install.sh; install_github_cli' 2>&1 | plain)"
 expect_has "logged in: says so instead of the login command" "logged in to GitHub as YOUR_GITHUB_USERNAME" "$out"
 H7="$(new_home)"
-out="$(cd "$H7" && HOME="$H7" PATH="$GH/bin:$PATH" bash "$REPO/bin/orbit-doctor" --offline 2>&1 | plain)"
+out="$(cd "$H7" && HOME="$H7" PATH="$GH/bin:$NOGH" bash "$REPO/bin/orbit-doctor" --offline 2>&1 | plain)"
 expect_has "doctor: gh logged in shows the account" "gh  gh version 9.9.9 (2026-12-01), logged in as YOUR_GITHUB_USERNAME" "$out"
 printf '#!/bin/sh\ncase "$*" in --version) echo "gh version 9.9.9 (2026-12-01)";; *) exit 1;; esac\n' >"$GH/bin/gh"
-out="$(cd "$H7" && HOME="$H7" PATH="$GH/bin:$PATH" bash "$REPO/bin/orbit-doctor" --offline 2>&1 | plain)"
+out="$(cd "$H7" && HOME="$H7" PATH="$GH/bin:$NOGH" bash "$REPO/bin/orbit-doctor" --offline 2>&1 | plain)"
 expect_has "doctor: gh not logged in is a warning" "GitHub CLI isn't logged in" "$out"
 expect_has "doctor: with the login command as the fix" "gh auth login --git-protocol ssh --skip-ssh-key" "$out"
-out="$(cd "$H7" && HOME="$H7" PATH="$(tr ':' '\n' <<<"$PATH" | grep -vx "$GH/bin" | paste -sd:)" bash "$REPO/bin/orbit-doctor" --offline 2>&1 | plain)"
-command -v gh >/dev/null || expect_has "doctor: gh missing is optional" "gh not installed (optional)" "$out"
+out="$(cd "$H7" && HOME="$H7" PATH="$NOGH" bash "$REPO/bin/orbit-doctor" --offline 2>&1 | plain)"
+expect_has "doctor: gh missing is optional" "gh not installed (optional)" "$out"
 expect_has "README lists item 14" "| 14 | **GitHub CLI** |" "$(cat README.md)"
+
+section "GitHub CLI: log in during the install"
+GL="$(mktemp -d)"; mkdir -p "$GL/bin" "$GL/home/.config/git"
+printf 'personal|Pat Dev|pat@personal.test|github.com|github.com||%s/.ssh/id_p|u\n' "$GL/home" >"$GL/home/.config/git/accounts"
+# gh that is installed but not logged in; logs every call and what it read from the terminal
+printf '#!/bin/sh\necho "GH $* BROWSER=$GH_BROWSER" >>"%s/log"\ncase "$*" in --version) echo "gh version 9.9.9";; "auth login"*) read x; echo "GOT-TTY" >>"%s/log"; exit ${GH_FAIL:-0};; *) exit 1;; esac\n' "$GL" "$GL" >"$GL/bin/gh"
+chmod +x "$GL/bin/gh"
+gl() { env HOME="$GL/home" PATH="$GL/bin:$NOGH" TTY_IN="$ANS" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" "$@" bash -c "source ./install.sh; $GLCODE" 2>&1 | plain; }
+GLCODE='SELECTED[github_cli]=1; choose_github_login; echo "want=$GH_LOGIN_WANTED sel=${SELECTED[github_cli]:-none}"'
+printf '\n' >"$ANS"; out="$(gl)"
+expect_has "login question is asked" "Log in to GitHub with gh now?" "$out"
+expect_has "Enter means yes" "want=1 sel=1" "$out"
+printf 'n\n' >"$ANS"; expect_has "n means no login" "want=0 sel=1" "$(gl)"
+printf 'maybe\ny\n' >"$ANS"; out="$(gl)"
+expect_has "an unclear answer asks again" "answer y or n" "$out"
+expect_has "then y means yes" "want=1" "$out"
+printf 's\n' >"$ANS"; expect_has "s skips the GitHub CLI item" "want=0 sel=none" "$(gl)"
+printf 'q\n' >"$ANS"; expect_has "q quits" "Nothing installed" "$(gl)"
+printf 'y\n' >"$ANS"; out="$(gl YES=1)"
+expect_fails "unattended (YES=1): no question" grep -q "Log in to GitHub" <<<"$out"
+expect_has "unattended (YES=1): no login" "want=0" "$out"
+expect_has "GH_LOGIN=1 answers yes without asking" "want=1" "$(gl GH_LOGIN=1 YES=1)"
+printf '#!/bin/sh\ncase "$*" in "auth token") echo tok;; *) exit 1;; esac\n' >"$GL/bin/gh.in"
+mkdir -p "$GL/in"; cp "$GL/bin/gh.in" "$GL/in/gh"; chmod +x "$GL/in/gh"
+printf 'y\n' >"$ANS"; out="$(env HOME="$GL/home" PATH="$GL/in:$NOGH" TTY_IN="$ANS" INSTALL_SH_NO_MAIN=1 ORBIT_DIR="$REPO" bash -c "source ./install.sh; $GLCODE" 2>&1 | plain)"
+expect_fails "already logged in: no question" grep -q "Log in to GitHub" <<<"$out"
+printf '\n' >"$ANS"; : >"$GL/log"
+GLCODE='GH_LOGIN_WANTED=1; install_github_cli; echo "rc=$?"'
+out="$(gl)"
+expect_has "login runs gh auth login over SSH with no new key" "GH auth login --hostname github.com --git-protocol ssh --skip-ssh-key --web" "$(cat "$GL/log")"
+expect_has "gh reads its prompts from the terminal" "GOT-TTY" "$(cat "$GL/log")"
+expect_has "says which GitHub account to sign in as" 'sign in as your "personal" GitHub account' "$out"
+: >"$GL/log"; out="$(gl WIN_OK=1)"
+expect_has "on WSL the browser opens through Windows" "BROWSER=rundll32.exe url.dll,FileProtocolHandler" "$(grep 'auth login' "$GL/log")"
+out="$(gl GH_FAIL=1)"
+expect_has "a failed login still counts as installed" "rc=0" "$out"
+expect_has "a failed login says how to log in later" "gh auth login --git-protocol ssh --skip-ssh-key" "$out"
+: >"$GL/log"; GLCODE='GH_LOGIN_WANTED=0; install_github_cli; echo "rc=$?"'; gl >/dev/null
+expect_fails "no login when you said no" grep -q "auth login" "$GL/log"
+expect_has "main asks the login question when item 14 is picked" "choose_github_login" "$(grep -n 'SELECTED\[github_cli\]' install.sh)"
 
 # ---------------------------------------------------------------------------------
 printf '\n%d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIPPED"

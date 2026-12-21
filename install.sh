@@ -26,6 +26,7 @@
 #                                      vscode windows_apps)
 #   SKILL_PACKS="superpowers,mattpocock"  Claude skill packs to install without asking (or "none")
 #   CLAUDE_THEME=gauge                Claude status line theme without asking (1-5 or a name)
+#   GH_LOGIN=1                        log in to GitHub with gh without asking (0 = don't)
 #   SKIP_WINDOWS=1                    skip all Windows-side steps (fonts, VS Code, terminal)
 #   SKIP_TERMINAL_THEME=1             set the font in Windows Terminal but leave its colours alone
 #   ORBIT_REPO=<git url>           repo to clone when run via curl
@@ -752,10 +753,51 @@ install_zoxide() {
 }
 
 # ---------- GitHub CLI ------------------------------------------------------------
-# gh from GitHub's own apt repo (Ubuntu's package is often far behind). Install only:
-# the login is one browser step the user runs once, so the install stays unattended.
+# gh from GitHub's own apt repo (Ubuntu's package is often far behind). Whether to log in
+# is asked early (choose_github_login); the browser login runs at the end of the step.
 GH_LOGIN_CMD="gh auth login --git-protocol ssh --skip-ssh-key"
 GH_KEYRING=/etc/apt/keyrings/githubcli-archive-keyring.gpg
+GH_LOGIN_WANTED=0
+
+gh_logged_in() { have gh && gh auth token >/dev/null 2>&1; }
+# The first git account on github.com, so the login can say which account to use.
+github_account_label() { awk -F'|' '$4 == "github.com" { print $1; exit }' "$HOME/.config/git/accounts" 2>/dev/null; }
+
+# Ask early, so the install runs unattended. GH_LOGIN=1 (or 0) answers without asking.
+# Unattended runs (YES=1, COMPONENTS, no terminal) don't log in.
+choose_github_login() {
+  GH_LOGIN_WANTED=0
+  if [[ -n "${GH_LOGIN:-}" ]]; then [[ "$GH_LOGIN" == 1 ]] && GH_LOGIN_WANTED=1; return 0; fi
+  gh_logged_in && return 0
+  if [[ -n "${COMPONENTS:-}" || "${YES:-0}" == 1 ]] || ! { exec 4<"${TTY_IN:-/dev/tty}"; } 2>/dev/null; then
+    return 0
+  fi
+  printf '\n  %sGitHub CLI%s %s(pull requests, Actions runs and issues from the terminal)%s\n' "$c_yellow" "$c_reset" "$c_gray" "$c_reset"
+  local ans rc
+  while true; do
+    printf '%s' "  Log in to GitHub with gh now? (opens your browser at the end) [Y/n; s skip · q quit]: "
+    ANSWER_CAN_SKIP=1; read_answer ans 4; rc=$?; ANSWER_CAN_SKIP=0
+    if ((rc == 2)); then skip_component github_cli; break; fi
+    ((rc == 0)) || break
+    case "${ans,,}" in
+      ""|y|yes) GH_LOGIN_WANTED=1; break ;;
+      n|no) break ;;
+    esac
+    log_err "answer y or n"
+  done
+  exec 4<&-
+}
+
+# One browser login (device code). Uses orbit's SSH setup and makes no new key.
+# On WSL the browser opens through Windows. A failed login doesn't fail the step.
+gh_login() {
+  local label; label="$(github_account_label)"
+  log_info "logging in to GitHub${label:+: sign in as your \"$label\" GitHub account}"
+  local -a browser=()
+  [[ "${WIN_OK:-0}" == 1 ]] && browser=(GH_BROWSER="rundll32.exe url.dll,FileProtocolHandler")
+  env "${browser[@]}" gh auth login --hostname github.com --git-protocol ssh --skip-ssh-key --web \
+    <"${TTY_IN:-/dev/tty}" || log_warn "the GitHub login didn't finish"
+}
 
 gh_login_status() {
   local user
@@ -771,8 +813,14 @@ gh_login_status() {
 install_github_cli() {
   if have gh; then
     log_ok "GitHub CLI already installed ($(gh --version | head -1))"
-    gh_login_status; return 0
+  else
+    install_gh_package || return 1
   fi
+  [[ "$GH_LOGIN_WANTED" == 1 ]] && ! gh_logged_in && gh_login
+  gh_login_status
+}
+
+install_gh_package() {
   local key; key="$(mktemp)"
   download https://cli.github.com/packages/githubcli-archive-keyring.gpg "$key" "GitHub CLI signing key" \
     || { rm -f "$key"; return 1; }
@@ -787,7 +835,6 @@ install_github_cli() {
     || { log_err "apt could not install gh"; log_info "re-run ./install.sh and pick $(component_number github_cli)"; return 1; }
   hash -r
   log_ok "installed $(gh --version | head -1)"
-  gh_login_status
 }
 
 # ---------- 8. herdr -----------------------------------------------------------
@@ -1242,6 +1289,7 @@ main() {
   choose_components
   [[ -n "${SELECTED[claude_skills]:-}" ]] && choose_skill_packs
   [[ -n "${SELECTED[claude_statusline]:-}" ]] && choose_claude_theme
+  [[ -n "${SELECTED[github_cli]:-}" ]] && choose_github_login
   printf '\n%s\n' "${c_yellow}Setting up from $ORBIT_DIR (WSL: $IS_WSL, Windows steps: $WIN_OK)${c_reset}"
   sudo -v || { log_err "sudo is required"; exit 1; }
 
