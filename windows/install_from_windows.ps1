@@ -25,7 +25,7 @@ if (-not $wslSrc) { Fail "Could not translate $orbitRoot to a WSL path" }
 $copy = @"
 set -e
 mkdir -p ~/orbit
-cp -rT '$wslSrc' ~/orbit
+cp -rTf '$wslSrc' ~/orbit
 find ~/orbit -type f \( -name '*.sh' -o -name 'zshrc' -o -name '*.py' -o -name '*.json' \) -exec sed -i 's/\r$//' {} +
 chmod +x ~/orbit/install.sh
 echo "    copied to ~/orbit"
@@ -34,4 +34,4 @@ wsl.exe bash -c ($copy -replace "`r", '')
 if ($LASTEXITCODE -ne 0) { Fail 'Copy into WSL failed' }
 
 Write-Step 'Starting the installer inside WSL'
-wsl.exe bash -lc 'cd ~/orbit && ./install.sh'
+wsl.exe bash -lc 'cd ~/orbit && ORBIT_NO_RELOAD=1 ./install.sh'

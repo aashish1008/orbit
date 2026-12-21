@@ -1,0 +1,12 @@
+{
+  "session_id": "test-session",
+  "transcript_path": "__TRANSCRIPT__",
+  "model": {"id": "claude-opus-5-5", "display_name": "Opus 5.5"},
+  "workspace": {"current_dir": "__DIR__", "project_dir": "__DIR__"},
+  "cost": {"total_cost_usd": 3.42},
+  "context_window": {"used_percentage": 18, "total_input_tokens": 36000, "total_output_tokens": 800, "context_window_size": 200000},
+  "rate_limits": {
+    "five_hour": {"used_percentage": 23, "resets_at": __FIVE_RESET__},
+    "seven_day": {"used_percentage": 41, "resets_at": __WEEK_RESET__}
+  }
+}

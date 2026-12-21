@@ -1,0 +1,263 @@
+#!/usr/bin/env bash
+# ------------------------------------------------------------------------------
+# orbit account: choose which git account a folder (and every repo in it) uses.
+# Run it as `orbit account …` from zsh; install.sh calls it too.
+#
+#   orbit account                    which account this folder uses, and why
+#   orbit account <label> [folder]   make a folder use <label> (default: this folder)
+#   orbit account --list             every folder rule
+#   orbit account --remove [folder]  remove the rule for a folder
+#   orbit account --resync           (installer) tidy and re-sort the rules
+#   orbit account --dump             (installer) print the rules as folder|label
+#   orbit account --label [folder]   (scripts) print just the label that applies to a folder
+#   orbit account --restore          (installer) replace all rules with folder|label lines from stdin
+#
+# How it works: each rule is a git `includeIf "gitdir:<folder>/"` entry in
+# ~/.gitconfig that points at ~/.config/git/accounts.d/<label>.gitconfig.
+# When two rules match, git uses the last one, so rules are kept sorted from the
+# widest folder to the deepest: the most specific folder always wins.
+# ------------------------------------------------------------------------------
+set -uo pipefail
+
+ACCOUNTS_FILE="${ORBIT_ACCOUNTS_FILE:-$HOME/.config/git/accounts}"
+INC_DIR="${ORBIT_ACCOUNTS_GITCONFIG_DIR:-$HOME/.config/git/accounts.d}"
+
+if [[ -t 1 ]]; then
+  c_reset=$'\e[0m'; c_green=$'\e[38;2;184;187;38m'; c_yellow=$'\e[38;2;250;189;47m'
+  c_red=$'\e[38;2;251;73;52m'; c_gray=$'\e[38;2;146;131;116m'; c_aqua=$'\e[38;2;142;192;124m'
+else
+  c_reset=""; c_green=""; c_yellow=""; c_red=""; c_gray=""; c_aqua=""
+fi
+ok()   { printf '%s✓%s %s\n' "$c_green" "$c_reset" "$*"; }
+warn() { printf '%s!%s %s\n' "$c_yellow" "$c_reset" "$*"; }
+err()  { printf '%s✗%s %s\n' "$c_red" "$c_reset" "$*" >&2; }
+info() { printf '  %s%s%s\n' "$c_gray" "$*" "$c_reset"; }
+pretty() { local p="$1"; [[ "$p" == "$HOME" || "$p" == "$HOME/"* ]] && p="~${p#"$HOME"}"; printf '%s' "$p"; }
+
+# ---------- accounts --------------------------------------------------------------
+declare -A ACC_NAME=() ACC_EMAIL=()
+declare -a ACC_LABELS=()
+DEFAULT_LABEL=""
+load_accounts() {
+  [[ -s "$ACCOUNTS_FILE" ]] || { err "no git accounts set up yet: run ~/orbit/install.sh and pick 'Git accounts'"; exit 1; }
+  local label name email _rest
+  while IFS='|' read -r label name email _rest; do
+    [[ -z "$label" ]] && continue
+    ACC_LABELS+=("$label"); ACC_NAME[$label]="$name"; ACC_EMAIL[$label]="$email"
+    [[ -z "$DEFAULT_LABEL" ]] && DEFAULT_LABEL="$label"
+  done <"$ACCOUNTS_FILE"
+}
+who() { printf '%s%s (%s)%s' "$c_aqua" "${ACC_NAME[$1]:-?}" "$1" "$c_reset"; }
+
+# ---------- folder rules ------------------------------------------------------------
+# RULE_PATH[i] / RULE_LABEL[i]: orbit's includeIf rules, in config order.
+declare -a RULE_PATH=() RULE_LABEL=()
+load_rules() {
+  RULE_PATH=(); RULE_LABEL=()
+  local rec key val path
+  while IFS= read -r -d '' rec; do
+    key="${rec%%$'\n'*}"; val="${rec#*$'\n'}"
+    [[ "$val" == "$INC_DIR/"*.gitconfig ]] || continue          # not one of ours
+    path="${key#includeif.gitdir:}"; path="${path%.path}"; path="${path%/}"
+    RULE_PATH+=("$path"); RULE_LABEL+=("$(basename "$val" .gitconfig)")
+  done < <(git config --global --null --get-regexp '^includeif\.gitdir:.*\.path$' 2>/dev/null)
+}
+
+remove_section() { git config --global --remove-section "includeIf.gitdir:$1/" 2>/dev/null || true; }
+
+# Make sure accounts.d/<label>.gitconfig exists (the default account has none
+# until a folder rule needs it, e.g. a personal folder inside a work folder).
+ensure_include() {
+  local label="$1" f="$INC_DIR/$1.gitconfig"
+  [[ -f "$f" ]] && return 0
+  mkdir -p "$INC_DIR"
+  printf '[user]\n  name = %s\n  email = %s\n' "${ACC_NAME[$label]}" "${ACC_EMAIL[$label]}" >"$f"
+}
+
+# Rewrite all of orbit's rules: drop rules for unknown labels and duplicates,
+# then add them back sorted from the widest folder to the deepest.
+write_rules() {   # args: "path|label" …
+  local -A seen=() keep=()
+  local entry p l i
+  for ((i = ${#RULE_PATH[@]} - 1; i >= 0; i--)); do remove_section "${RULE_PATH[$i]}"; done
+  for entry in "$@"; do
+    p="${entry%|*}"; l="${entry##*|}"
+    if [[ -z "${ACC_NAME[$l]+x}" ]]; then warn "dropped the rule for $(pretty "$p"): account '$l' no longer exists"; continue; fi
+    seen[$p]="$l"
+  done
+  for p in "${!seen[@]}"; do keep[$p]=1; done
+  while IFS= read -r p; do
+    [[ -z "$p" ]] && continue
+    ensure_include "${seen[$p]}"
+    git config --global "includeIf.gitdir:$p/.path" "$INC_DIR/${seen[$p]}.gitconfig"
+  done < <(for p in "${!keep[@]}"; do printf '%s\t%s\n' "$(tr -cd '/' <<<"$p" | wc -c)" "$p"; done | sort -n -k1,1 | cut -f2-)
+  load_rules
+}
+
+current_entries() { local i; for i in "${!RULE_PATH[@]}"; do printf '%s|%s\n' "${RULE_PATH[$i]}" "${RULE_LABEL[$i]}"; done; }
+
+# Effective account for a folder: the deepest rule that contains it, else the default.
+# Sets EFF_LABEL and EFF_RULE ("" when it's the default account).
+effective() {
+  local dir="$1" i best=-1 bestlen=-1
+  for i in "${!RULE_PATH[@]}"; do
+    if [[ "$dir" == "${RULE_PATH[$i]}" || "$dir" == "${RULE_PATH[$i]}/"* ]] && ((${#RULE_PATH[$i]} > bestlen)); then
+      best=$i; bestlen=${#RULE_PATH[$i]}
+    fi
+  done
+  if ((best >= 0)); then EFF_LABEL="${RULE_LABEL[$best]}"; EFF_RULE="${RULE_PATH[$best]}"
+  else EFF_LABEL="$DEFAULT_LABEL"; EFF_RULE=""; fi
+}
+
+resolve_dir() {
+  local d="${1:-$PWD}"
+  d="${d/#\~/$HOME}"
+  # A pasted Windows path (C:\Users\…) becomes /mnt/c/Users/…
+  if [[ "$d" =~ ^[A-Za-z]:[\\/] ]] && command -v wslpath >/dev/null; then d="$(wslpath -u "$d" 2>/dev/null || printf '%s' "$d")"; fi
+  [[ -d "$d" ]] || { err "folder not found: $1"; exit 1; }
+  realpath "$d"
+}
+
+why() {
+  if [[ -n "$EFF_RULE" ]]; then printf 'folder rule: %s' "$(pretty "$EFF_RULE")"
+  else printf 'default account'; fi
+}
+
+# A repo can set its own user.email in .git/config, which beats every folder rule.
+local_override_note() {
+  local dir="$1" e
+  git -C "$dir" rev-parse --git-dir >/dev/null 2>&1 || return 0
+  e="$(git -C "$dir" config --local user.email 2>/dev/null)" || return 0
+  [[ -n "$e" ]] || return 0
+  warn "this repo sets its own email in .git/config ($e), which wins over folder rules"
+  info "to follow the folder rules instead: git config --local --unset user.email"
+}
+
+# ---------- commands ----------------------------------------------------------------
+cmd_show() {
+  local dir; dir="$(resolve_dir "${1:-}")" || exit 1
+  effective "$dir"
+  printf 'This folder uses %s  %s<%s>%s\n' "$(who "$EFF_LABEL")" "$c_gray" "${ACC_EMAIL[$EFF_LABEL]}" "$c_reset"
+  info "why: $(why)"
+  local_override_note "$dir"
+  info "change it: orbit account <$(IFS='|'; echo "${ACC_LABELS[*]}")>"
+}
+
+cmd_list() {
+  local i
+  if ((${#RULE_PATH[@]} == 0)); then info "no folder rules yet"; fi
+  for i in "${!RULE_PATH[@]}"; do
+    printf '  %-60s → %s\n' "$(pretty "${RULE_PATH[$i]}")" "$(who "${RULE_LABEL[$i]}")"
+  done
+  printf '  %-60s → %s\n' "everything else" "$(who "$DEFAULT_LABEL") ${c_gray}(default)${c_reset}"
+}
+
+cmd_set() {
+  local label="$1" dir i
+  local -a entries=()
+  if [[ -z "${ACC_NAME[$label]+x}" ]]; then
+    err "no account called '$label'. Your accounts: ${ACC_LABELS[*]}"; exit 1
+  fi
+  dir="$(resolve_dir "${2:-}")" || exit 1
+
+  # A rule for exactly this folder already?
+  for i in "${!RULE_PATH[@]}"; do
+    [[ "${RULE_PATH[$i]}" == "$dir" ]] || continue
+    if [[ "${RULE_LABEL[$i]}" == "$label" ]]; then
+      ok "$(pretty "$dir") already uses $(who "$label")"; return 0
+    fi
+    local was="${RULE_LABEL[$i]}"
+    mapfile -t entries < <(current_entries | grep -vxF "$dir|$was")
+    write_rules "${entries[@]}" "$dir|$label"
+    ok "repos under $(pretty "$dir") now use $(who "$label") ${c_gray}(was $was)${c_reset}"
+    local_override_note "$dir"; return 0
+  done
+
+  # Always save a rule, even when the folder already resolves to this account:
+  # you asked for it, so it must stay that way if a parent folder changes later.
+  effective "$dir"
+  mapfile -t entries < <(current_entries)
+  write_rules "${entries[@]}" "$dir|$label"
+  ok "repos under $(pretty "$dir") now use $(who "$label")"
+  if [[ -n "$EFF_RULE" && "$EFF_LABEL" != "$label" ]]; then
+    info "this overrides the wider rule for $(pretty "$EFF_RULE") (${EFF_LABEL})"
+  fi
+  local_override_note "$dir"
+}
+
+cmd_remove() {
+  local -a entries=()
+  local dir="${1:-}" i gone=0
+  # A rule's folder may have been deleted since; allow removing it by its exact path.
+  dir="${dir/#\~/$HOME}"; dir="${dir%/}"
+  if [[ -n "$dir" && ! -d "$dir" ]]; then
+    for i in "${!RULE_PATH[@]}"; do [[ "${RULE_PATH[$i]}" == "$dir" ]] && gone=1; done
+  fi
+  ((gone)) || { dir="$(resolve_dir "${1:-}")" || exit 1; }
+  local found=""
+  for i in "${!RULE_PATH[@]}"; do [[ "${RULE_PATH[$i]}" == "$dir" ]] && found="${RULE_LABEL[$i]}"; done
+  if [[ -z "$found" ]]; then
+    effective "$dir"
+    warn "there's no folder rule for $(pretty "$dir")"
+    info "it uses $(who "$EFF_LABEL") (${c_reset}$(why)${c_gray})"
+    [[ -n "$EFF_RULE" ]] && info "to change that, run: orbit account --remove \"$(pretty "$EFF_RULE")\""
+    return 0
+  fi
+  mapfile -t entries < <(current_entries | grep -vxF "$dir|$found")
+  write_rules "${entries[@]}"
+  effective "$dir"
+  ok "removed the rule for $(pretty "$dir"); it now uses $(who "$EFF_LABEL") ${c_gray}($(why))${c_reset}"
+}
+
+cmd_restore() {
+  local -a entries=()
+  local line folder
+  while IFS= read -r line; do
+    [[ "$line" == *"|"* ]] || continue
+    folder="${line%|*}"; folder="${folder%/}"
+    [[ "$folder" == /* ]] || { warn "skipped '$folder': not an absolute path"; continue; }
+    entries+=("$folder|${line##*|}")
+  done
+  write_rules "${entries[@]}"
+}
+
+cmd_resync() {
+  local -a entries=()
+  mapfile -t entries < <(current_entries)
+  write_rules "${entries[@]}"
+}
+
+usage() {
+  cat <<EOF
+usage: orbit account [<label> [folder] | --list | --remove [folder] | --help]
+
+  orbit account                    which account this folder uses, and why
+  orbit account <label> [folder]   make a folder (and every repo in it) use <label>
+  orbit account --list             every folder rule
+  orbit account --remove [folder]  remove the rule for a folder
+
+The folder defaults to the current one. The most specific folder rule wins.
+EOF
+}
+
+main() {
+  case "${1:-}" in
+    -h|--help) usage; return 0 ;;
+  esac
+  command -v git >/dev/null || { err "git is not installed"; exit 1; }
+  load_accounts
+  load_rules
+  case "${1:-}" in
+    "")            cmd_show "$PWD" ;;
+    -l|--list)     cmd_list ;;
+    -r|--remove)   cmd_remove "${2:-}" ;;
+    --resync)      cmd_resync ;;
+    --dump)        current_entries ;;
+    --label)       effective "$(resolve_dir "${2:-}")" && printf '%s\n' "$EFF_LABEL" ;;
+    --restore)     cmd_restore ;;
+    -*)            err "unknown option '$1'"; usage >&2; exit 1 ;;
+    *)             cmd_set "$1" "${2:-}" ;;
+  esac
+}
+
+main "$@"

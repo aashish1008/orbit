@@ -6,7 +6,7 @@
 #   zsh (default shell) + autosuggestions + syntax highlighting
 #   git + any number of git accounts over SSH (asked interactively)
 #   oh-my-posh (custom Gruvbox theme), JetBrainsMono Nerd Font
-#   Miniconda, zoxide, herdr, Claude Code
+#   Miniconda, zoxide, herdr, Claude Code + Claude skill packs (superpowers, Matt Pocock)
 #   VS Code on Windows, with the WSL + Python extensions
 #   Windows Terminal + VS Code terminal set to the Nerd Font (Gruvbox colours)
 #
@@ -21,7 +21,12 @@
 #   YES=1                             install everything without asking
 #   COMPONENTS="zsh,git,miniconda"    install only these, without asking
 #                                     (zsh git git_accounts oh_my_posh nerd_font miniconda
-#                                      zoxide herdr claude_code vscode windows_apps)
+#                                      zoxide herdr claude_code claude_skills claude_statusline
+#                                      github_cli
+#                                      vscode windows_apps)
+#   SKILL_PACKS="superpowers,mattpocock"  Claude skill packs to install without asking (or "none")
+#   CLAUDE_THEME=gauge                Claude status line theme without asking (1-5 or a name)
+#   GH_LOGIN=1                        log in to GitHub with gh without asking (0 = don't)
 #   SKIP_WINDOWS=1                    skip all Windows-side steps (fonts, VS Code, terminal)
 #   SKIP_TERMINAL_THEME=1             set the font in Windows Terminal but leave its colours alone
 #   ORBIT_REPO=<git url>           repo to clone when run via curl
@@ -48,16 +53,135 @@ log_err()  { printf '    %s✗%s %s\n' "$c_red" "$c_reset" "$*"; }
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
+# ---------- quit (q / Ctrl+C / Ctrl+Q) and skip (s) at any question ---------------
 declare -a STEP_RESULTS=()
+declare -a STEPS_TODO=()      # names of the steps still to run, in order (for the quit summary)
+declare -A SKIPPED=()         # component keys skipped from their own question
+ORBIT_SKIP=0                  # set by read_answer when the user typed s
+ANSWER_CAN_SKIP=0             # 1 where s means "skip this item"
+INSTALL_STARTED=0
+TTY_SAVED=""
+SPIN_PID=""; SPIN_LOG=""
+READ_LOCALE=""                # C.UTF-8 when the locale isn't UTF-8 (set by term_setup)
+FLUSH_INPUT=0                 # 1 after a long step: drop keys pressed while it ran
+
+# Switch off the terminal's XON/XOFF while orbit runs, so Ctrl+Q reaches it
+# (otherwise the terminal swallows it as "resume output"). Restored on exit.
+term_setup() {
+  trap 'quit_installer "Stopped (Ctrl+C)." 130' INT
+  # Answers are read in UTF-8 even under LANG=C, so backspace removes whole characters.
+  if [[ "$(locale charmap 2>/dev/null)" != UTF-8 ]] && grep -qix 'c\.utf-\?8' <<<"$(locale -a 2>/dev/null)"; then
+    READ_LOCALE=C.UTF-8
+  fi
+  # The questions read /dev/tty (even when stdin is redirected), so set that terminal up.
+  [[ -z "${TTY_IN:-}" ]] && { : </dev/tty; } 2>/dev/null || return 0
+  TTY_SAVED="$(stty -g </dev/tty 2>/dev/null)" || return 0
+  stty -ixon </dev/tty 2>/dev/null || true
+  trap term_restore EXIT
+}
+# Put the terminal back. bash skips the EXIT trap on exec, so call this before each exec.
+term_restore() { [[ -n "$TTY_SAVED" ]] && stty "$TTY_SAVED" </dev/tty 2>/dev/null; return 0; }
+
+# Characters that take two columns on screen (CJK, Hangul, full-width forms, emoji).
+is_wide() {
+  local n; printf -v n '%d' "'$1" 2>/dev/null || return 1
+  ((n >= 0x1100 && n <= 0x115F)) || ((n >= 0x2E80 && n <= 0xA4CF)) || ((n >= 0xAC00 && n <= 0xD7A3)) \
+    || ((n >= 0xF900 && n <= 0xFAFF)) || ((n >= 0xFE30 && n <= 0xFE4F)) || ((n >= 0xFF00 && n <= 0xFF60)) \
+    || ((n >= 0xFFE0 && n <= 0xFFE6)) || ((n >= 0x1F300 && n <= 0x1FAFF)) || ((n >= 0x20000 && n <= 0x3FFFD))
+}
+
+# Stop now. Prints what was done, the step that was stopped and what never started.
+# shellcheck disable=SC2120  # the trap in term_setup passes a message and exit code
+quit_installer() {
+  local msg="${1:-Stopped.}" code="${2:-0}" n
+  trap - INT
+  if [[ -n "${SPIN_PID:-}" ]]; then   # a command running behind the spinner: stop it too
+    pkill -TERM -P "$SPIN_PID" 2>/dev/null; kill -TERM "$SPIN_PID" 2>/dev/null
+    wait "$SPIN_PID" 2>/dev/null; rm -f "${SPIN_LOG:-}"; SPIN_PID=""
+    printf '\r\e[K'
+  fi
+  printf '\n'
+  if [[ "$INSTALL_STARTED" != 1 && ${#STEP_RESULTS[@]} -eq 0 ]]; then
+    printf '  Nothing installed. Bye!\n'; exit "$code"
+  fi
+  printf '  %s%s%s\n\n%sSummary%s\n' "$c_yellow" "$msg" "$c_reset" "$c_blue" "$c_reset"
+  ((${#STEP_RESULTS[@]})) && printf '  %s\n' "${STEP_RESULTS[@]}"
+  for n in "${!STEPS_TODO[@]}"; do
+    if ((n == 0)) && [[ -n "${CURRENT_STEP:-}" ]]; then
+      printf '  %s– %s (stopped)%s\n' "$c_gray" "${STEPS_TODO[$n]}" "$c_reset"
+    else
+      printf '  %s– %s (not started)%s\n' "$c_gray" "${STEPS_TODO[$n]}" "$c_reset"
+    fi
+  done
+  printf '\n  %sRe-run ./install.sh any time to finish.%s\n' "$c_gray" "$c_reset"
+  exit "$code"
+}
+
+# read_answer VAR FD: one answer from fd FD (the terminal, or TTY_IN in tests).
+# q, quit, Ctrl+C or Ctrl+Q quits; s or skip returns 2 where ANSWER_CAN_SKIP=1.
+# Returns 1 when there is nothing more to read.
+read_answer() {
+  local __var="$1" __fd="${2:-4}" __line="" __ch __junk __done=0
+  if [[ -t "$__fd" ]]; then
+    [[ -n "$READ_LOCALE" ]] && local LC_ALL="$READ_LOCALE"
+    if [[ "$FLUSH_INPUT" == 1 ]]; then   # keys pressed during a long step aren't answers
+      while read -rsn1 -t 0.05 -u "$__fd" __junk; do :; done
+      FLUSH_INPUT=0
+    fi
+    # Key by key, so Ctrl+Q acts at once; echo what is typed, handle line editing.
+    __rub() { local c="${__line: -1}"; __line="${__line%?}"; if is_wide "$c"; then printf '\b \b\b \b'; else printf '\b \b'; fi; }
+    while IFS= read -rsn1 -u "$__fd" __ch; do
+      case "$__ch" in
+        ""|$'\r') __done=1; break ;;                  # Enter
+        $'\x11') quit_installer ;;                    # Ctrl+Q
+        $'\x04') [[ -z "$__line" ]] && break ;;        # Ctrl+D on an empty line: end of input
+        $'\x7f'|$'\b') [[ -n "$__line" ]] && __rub ;;  # Backspace
+        $'\x15') while [[ -n "$__line" ]]; do __rub; done ;;  # Ctrl+U: clear the answer
+        $'\x17') while [[ "$__line" == *" " ]]; do __rub; done   # Ctrl+W: delete the last word
+                 while [[ -n "$__line" && "$__line" != *" " ]]; do __rub; done ;;
+        $'\e')                                       # arrow keys etc.: ESC [ … letter; ignore
+          read -rsn1 -t 0.05 -u "$__fd" __junk || continue
+          if [[ "$__junk" == "[" || "$__junk" == O ]]; then
+            while read -rsn1 -t 0.05 -u "$__fd" __junk; do [[ "$__junk" == [[:alpha:]~] ]] && break; done
+          fi ;;
+        [[:cntrl:]]) ;;
+        *) __line+="$__ch"; printf '%s' "$__ch" ;;
+      esac
+    done
+    printf '\n'
+    ((__done)) || return 1   # Ctrl+D or the terminal went away
+  else
+    IFS= read -r -u "$__fd" __line || return 1
+    [[ "$__line" == *$'\x11'* ]] && quit_installer
+  fi
+  local __t="${__line//[[:space:]]/}"
+  [[ "${__t,,}" == q || "${__t,,}" == quit ]] && quit_installer
+  if [[ "$ANSWER_CAN_SKIP" == 1 && ( "${__t,,}" == s || "${__t,,}" == skip ) ]]; then
+    ORBIT_SKIP=1; printf -v "$__var" '%s' ""; return 2
+  fi
+  printf -v "$__var" '%s' "$__line"
+}
+
 run_step() {
-  local name="$1"; shift
+  local name="$1" rc; shift
+  CURRENT_STEP="$name"; INSTALL_STARTED=1; ORBIT_SKIP=0
   log_step "$name"
-  if "$@"; then
+  ANSWER_CAN_SKIP=1
+  "$@"; rc=$?
+  ANSWER_CAN_SKIP=0
+  { exec 3<&-; } 2>/dev/null   # a step may return early with its answer file still open
+  if ((rc == 0)); then
     STEP_RESULTS+=("${c_green}✓${c_reset} $name")
+  elif [[ "$ORBIT_SKIP" == 1 ]]; then
+    log_info "skipped $name"
+    STEP_RESULTS+=("${c_gray}– $name (skipped)${c_reset}")
   else
     log_err "$name failed (continuing with the rest)"
     STEP_RESULTS+=("${c_red}✗${c_reset} $name")
   fi
+  ORBIT_SKIP=0; CURRENT_STEP=""
+  ((${#STEPS_TODO[@]})) && STEPS_TODO=("${STEPS_TODO[@]:1}")
+  return 0
 }
 
 # ---------- bootstrap: make sure we are running from the repo ------------------
@@ -82,10 +206,11 @@ resolve_repo_dir() {
         local home_dir="$HOME/orbit"
         printf '%s\n' "${c_yellow}orbit is on the Windows drive; copying it to $home_dir…${c_reset}"
         mkdir -p "$home_dir"
-        cp -RT "$dir" "$home_dir" || { log_err "copy to $home_dir failed"; exit 1; }
+        # -f: replace read-only files from an earlier copy (git objects are 0444).
+        cp -RTf "$dir" "$home_dir" || { log_err "copy to $home_dir failed"; exit 1; }
         fix_line_endings "$home_dir"
         chmod +x "$home_dir/install.sh"
-        exec bash "$home_dir/install.sh" "$@"
+        term_restore; exec bash "$home_dir/install.sh" "$@"
       fi
       ORBIT_DIR="$dir"
       fix_line_endings "$ORBIT_DIR"
@@ -108,7 +233,7 @@ resolve_repo_dir() {
     fi
     git clone --depth 1 "$ORBIT_REPO" "$ORBIT_DIR" || { log_err "Could not clone $ORBIT_REPO"; exit 1; }
   fi
-  exec bash "$ORBIT_DIR/install.sh" "$@" </dev/tty
+  term_restore; exec bash "$ORBIT_DIR/install.sh" "$@" </dev/tty
 }
 
 # ---------- environment detection ------------------------------------------------
@@ -146,6 +271,7 @@ download() {
     log_info "check your internet/proxy, then re-run ./install.sh and pick this item again"
     return 1
   fi
+  FLUSH_INPUT=1
   [[ -t 2 ]] && printf '\e[1A\e[K'   # tidy away the finished progress bar
   log_ok "downloaded $label ($(du -h "$dest" | cut -f1))"
 }
@@ -161,11 +287,13 @@ spin() {
   else
     "$@" >"$logf" 2>&1 &
     local pid=$! i=0 start=$SECONDS frames='|/-\'
+    SPIN_PID=$pid; SPIN_LOG=$logf   # so quit_installer can stop it
     while kill -0 "$pid" 2>/dev/null; do
       printf '\r    %s%s%s %s… %ss ' "$c_yellow" "${frames:$((i % 4)):1}" "$c_reset" "$msg" "$((SECONDS - start))"
       i=$((i + 1)); sleep 0.2
     done
     wait "$pid"; local rc=$?
+    SPIN_PID=""; FLUSH_INPUT=1
     printf '\r\e[K'
   fi
   if ((rc != 0)); then
@@ -262,10 +390,10 @@ ask() {
   local __var="$1" __prompt="$2" __def="${3:-}" __check="${4:-}" __ans
   while true; do
     if [[ -n "$__def" ]]; then
-      printf '    %s [%s]: ' "$__prompt" "$__def"; read -r -u 3 __ans || return 1
+      printf '    %s [%s]: ' "$__prompt" "$__def"; read_answer __ans 3 || return 1
       __ans="${__ans:-$__def}"
     else
-      printf '    %s: ' "$__prompt"; read -r -u 3 __ans || return 1
+      printf '    %s: ' "$__prompt"; read_answer __ans 3 || return 1
     fi
     __ans="${__ans#"${__ans%%[![:space:]]*}"}"; __ans="${__ans%"${__ans##*[![:space:]]}"}"
     if [[ -z "$__ans" ]]; then log_err "this is required"; continue; fi
@@ -274,13 +402,22 @@ ask() {
     return 0
   done
 }
-ask_yes_no() { local a; printf '    %s [y/N]: ' "$1"; read -r -u 3 a || return 1; [[ "$a" =~ ^[Yy] ]]; }
-pause_enter() { local a; printf '\n    %s>> %s%s' "$c_yellow" "$1" "$c_reset"; read -r -u 3 a || true; }
+# ask_yes_no returns 0 yes, 1 no, 2 skip (callers that care check ORBIT_SKIP)
+ask_yes_no() { local a; printf '    %s [y/N]: ' "$1"; read_answer a 3 || return; [[ "$a" =~ ^[Yy] ]]; }
+pause_enter() { local a; printf '\n    %s>> %s%s' "$c_yellow" "$1" "$c_reset"; read_answer a 3; [[ "$ORBIT_SKIP" != 1 ]]; }
 
 valid_count()    { [[ "$1" =~ ^[1-9]$ ]] || { log_err "enter a number from 1 to 9"; return 1; }; }
 valid_label()    { [[ "$1" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { log_err "use lowercase letters, digits, - or _ (e.g. personal, work)"; return 1; }; }
 valid_email()    { [[ "$1" =~ ^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$ ]] || { log_err "that doesn't look like an email"; return 1; }; }
 valid_provider() { [[ "$1" =~ ^[1-4]$ ]] || { log_err "enter 1, 2, 3 or 4"; return 1; }; }
+# Trim spaces and surrounding quotes; turn a pasted Windows path (C:\…) into /mnt/c/….
+clean_path() {
+  local p="$1"
+  p="${p#"${p%%[![:space:]]*}"}"; p="${p%"${p##*[![:space:]]}"}"
+  [[ "$p" == \"*\" || "$p" == \'*\' ]] && p="${p:1:${#p}-2}"
+  if [[ "$p" =~ ^[A-Za-z]:[\\/] ]] && have wslpath; then p="$(wslpath -u "$p" 2>/dev/null || printf '%s' "$p")"; fi
+  printf '%s' "${p%/}"
+}
 # shellcheck disable=SC2088  # literal "~/" is intended here
 valid_folder()   { [[ "$1" == "~/"* || "$1" == /* ]] || { log_err "use an absolute path or one starting with ~/"; return 1; }; }
 
@@ -298,6 +435,7 @@ setup_git_accounts() {
       log_info "  $l  <$e>  $h  ${f:-(default)}"
     done <"$ACCOUNTS_FILE"
     if ! ask_yes_no "Set them up again?"; then
+      [[ "$ORBIT_SKIP" == 1 ]] && { exec 3<&-; return 1; }
       log_ok "keeping existing git accounts"; exec 3<&-; return 0
     fi
   fi
@@ -306,11 +444,13 @@ setup_git_accounts() {
   chmod 700 "$HOME/.ssh"
 
   local count
+  log_info "at any question: s skips git accounts, q or Ctrl+C quits (nothing is written until the last question)"
   ask count "How many git accounts do you want to log in with (SSH)?" "" valid_count || return 1
   local use_pass=0
   ask_yes_no "Protect the SSH keys with a passphrase? (recommended; asked once per boot)" && use_pass=1
+  [[ "$ORBIT_SKIP" == 1 ]] && { exec 3<&-; return 1; }
 
-  local -a rows=()
+  local -a rows=() extra_rules=()
   local -A seen_label=() seen_host=()
   local i label name email pchoice host alias folder key keytype settings default_label default_name
   default_name="$(git config --global user.name || true)"
@@ -348,8 +488,20 @@ setup_git_accounts() {
     else
       # shellcheck disable=SC2088
       ask folder "Folder for this account's repos" "~/$label" valid_folder || return 1
-      folder="${folder/#\~/$HOME}"; folder="${folder%/}"
-      mkdir -p "$folder"
+      folder="${folder/#\~/$HOME}"; folder="${folder%/}"   # created after the last question
+      # More folders for this account, e.g. office repos on the Windows drive.
+      local extra
+      while true; do
+        printf '    Another folder for %s repos, e.g. on the Windows drive (blank to skip): ' "$label"
+        read_answer extra 3 || { [[ "$ORBIT_SKIP" == 1 ]] && return 1; break; }
+        extra="$(clean_path "$extra")"
+        [[ -z "$extra" ]] && break
+        valid_folder "$extra" || continue
+        extra="${extra/#\~/$HOME}"
+        [[ -d "$extra" ]] || { log_err "folder not found: $extra"; continue; }
+        extra_rules+=("$(realpath "$extra")|$label")
+        log_ok "repos under $extra will use $label"
+      done
     fi
 
     # The first account on a host uses the real host name; later ones get an alias.
@@ -363,17 +515,32 @@ setup_git_accounts() {
     # Azure DevOps has historically only accepted RSA keys; everything else gets ed25519.
     keytype=ed25519; [[ "$host" == ssh.dev.azure.com ]] && keytype=rsa
     key="$HOME/.ssh/id_${keytype}_${label}"
-    if [[ -f "$key" ]]; then
-      log_info "reusing existing key $key"
-    else
-      local -a kg=(ssh-keygen -q -t "$keytype" -C "$email" -f "$key")
-      [[ "$keytype" == rsa ]] && kg+=(-b 4096)
-      if ((use_pass)); then "${kg[@]}" <&3 || return 1; else "${kg[@]}" -N "" || return 1; fi
-      log_ok "created $key"
-    fi
     rows+=("$label|$name|$email|$host|$alias|$folder|$key|$settings")
   done
+
+  # ---- every question answered: only now create folders and keys, so s or q above changed nothing ----
+  for row in "${rows[@]}"; do
+    IFS='|' read -r label name email host alias folder key settings <<<"$row"
+    [[ -n "$folder" ]] && mkdir -p "$folder"
+    if [[ -f "$key" ]]; then log_info "reusing existing key $key"; continue; fi
+    keytype=ed25519; [[ "$host" == ssh.dev.azure.com ]] && keytype=rsa
+    local -a kg=(ssh-keygen -q -t "$keytype" -C "$email" -f "$key")
+    [[ "$keytype" == rsa ]] && kg+=(-b 4096)
+    if ((use_pass)); then "${kg[@]}" <&3 || return 1; else "${kg[@]}" -N "" || return 1; fi
+    log_ok "created $key"
+  done
   exec 3<&-   # questions done; reopened below for the "add your key" pauses
+
+  # ---- keep folder rules added with `orbit account` (not the accounts' main folders) ----
+  local acct_tool="$ORBIT_DIR/bin/orbit-account" r l f
+  local -a keep_rules=()
+  if [[ -s "$ACCOUNTS_FILE" ]]; then
+    local -A old_main=()
+    while IFS='|' read -r l _ _ _ _ f _; do [[ -n "$f" ]] && old_main["$f|$l"]=1; done <"$ACCOUNTS_FILE"
+    while IFS= read -r r; do
+      [[ -n "$r" && -z "${old_main[$r]:-}" ]] && keep_rules+=("$r")
+    done < <(bash "$acct_tool" --dump 2>/dev/null)
+  fi
 
   # ---- write state ----
   printf '%s\n' "${rows[@]}" >"$ACCOUNTS_FILE"
@@ -414,12 +581,9 @@ setup_git_accounts() {
   done
 
   # ---- git identities ----
-  # Remove includeIf entries from a previous run, then write fresh ones.
-  local key_name
-  while read -r key_name _; do
-    [[ -n "$key_name" ]] && git config --global --unset-all "$key_name" 2>/dev/null
-  done < <(git config --global --get-regexp '^includeif\..*\.path$' 2>/dev/null | grep -F "$ACCOUNTS_GITCONFIG_DIR" || true)
+  # Fresh include files; the folder rules are rewritten below by bin/orbit-account.
   rm -rf "$ACCOUNTS_GITCONFIG_DIR"; mkdir -p "$ACCOUNTS_GITCONFIG_DIR"
+  local -a folder_rules=()
 
   local first=1
   for row in "${rows[@]}"; do
@@ -438,13 +602,20 @@ setup_git_accounts() {
         [[ "$host" != ssh.dev.azure.com ]] && printf '  insteadOf = https://%s/\n' "$host"
       fi
     } >"$inc"
-    git config --global "includeIf.gitdir:$folder/.path" "$inc"
+    folder_rules+=("$folder|$label")
   done
+  # Replace orbit's includeIf rules: main folders, extra folders, and rules kept
+  # from `orbit account` (sorted so the deepest folder wins; unknown labels dropped).
+  printf '%s\n' "${folder_rules[@]}" "${extra_rules[@]}" "${keep_rules[@]}" \
+    | bash "$acct_tool" --restore || { log_err "could not write the folder rules"; return 1; }
   log_ok "git identities configured"
+  bash "$acct_tool" --list | sed 's/^/  /'
 
   # ---- add each public key to its provider and test it ----
   { exec 3<"$tty_in"; } 2>/dev/null || true
+  local skip_keys=0
   for row in "${rows[@]}"; do
+    ((skip_keys)) && break
     IFS='|' read -r label name email host alias folder key settings <<<"$row"
     printf '\n    %s[%s]%s add this public key to %s (%s):\n\n' "$c_yellow" "$label" "$c_reset" "$host" "$email"
     printf '    %s\n\n' "$(cat "$key.pub")"
@@ -460,15 +631,25 @@ setup_git_accounts() {
     fi
 
     while true; do
-      pause_enter "Press Enter once the key is added… "
+      pause_enter "Press Enter once the key is added… (s to skip adding keys) " || {
+        ORBIT_SKIP=0; log_warn "skipped adding the keys; add them later and test with: ssh -T git@<host>"; skip_keys=1; break; }
       local out
       out="$(ssh -T -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 "git@$alias" 2>&1 <&3)"
-      if grep -qiE "successfully authenticated|welcome to gitlab|authenticated via|shell access is not supported" <<<"$out"; then
+      # Each host says "you are in" differently; Azure DevOps accepts the key, then
+      # refuses a shell ("shell request failed on channel 0"). A wrong key gets "Permission denied".
+      if grep -qiE "successfully authenticated|welcome to gitlab|authenticated via|shell access is not supported|shell request failed on channel" <<<"$out"; then
         log_ok "$label: SSH login works ($(head -1 <<<"$out" | tr -d '\r'))"
         break
       fi
       log_err "$label: SSH login failed: $(head -1 <<<"$out" | tr -d '\r')"
-      ask_yes_no "Try again?" || { log_warn "$label: test skipped; check later with: ssh -T git@$alias"; break; }
+      if ! ask_yes_no "Try again? (s to skip adding keys)"; then
+        if [[ "$ORBIT_SKIP" == 1 ]]; then
+          ORBIT_SKIP=0; log_warn "skipped adding the keys; add them later and test with: ssh -T git@<host>"; skip_keys=1
+        else
+          log_warn "$label: test skipped; check later with: ssh -T git@$alias"
+        fi
+        break
+      fi
     done
   done
   exec 3<&-
@@ -484,6 +665,7 @@ setup_git_accounts() {
       log_info "  $label: repos under ${folder/#$HOME/\~}  -> cd ${folder/#$HOME/\~} && gclone git@$host:<owner>/<repo>.git"
     fi
   done
+  log_info "  any other folder: cd into it and run  orbit account <label>  (orbit account --help)"
   return 0
 }
 
@@ -570,6 +752,91 @@ install_zoxide() {
   log_ok "installed $(zoxide --version)"
 }
 
+# ---------- GitHub CLI ------------------------------------------------------------
+# gh from GitHub's own apt repo (Ubuntu's package is often far behind). Whether to log in
+# is asked early (choose_github_login); the browser login runs at the end of the step.
+GH_LOGIN_CMD="gh auth login --git-protocol ssh --skip-ssh-key"
+GH_KEYRING=/etc/apt/keyrings/githubcli-archive-keyring.gpg
+GH_LOGIN_WANTED=0
+
+gh_logged_in() { have gh && gh auth token >/dev/null 2>&1; }
+# The first git account on github.com, so the login can say which account to use.
+github_account_label() { awk -F'|' '$4 == "github.com" { print $1; exit }' "$HOME/.config/git/accounts" 2>/dev/null; }
+
+# Ask early, so the install runs unattended. GH_LOGIN=1 (or 0) answers without asking.
+# Unattended runs (YES=1, COMPONENTS, no terminal) don't log in.
+choose_github_login() {
+  GH_LOGIN_WANTED=0
+  if [[ -n "${GH_LOGIN:-}" ]]; then [[ "$GH_LOGIN" == 1 ]] && GH_LOGIN_WANTED=1; return 0; fi
+  gh_logged_in && return 0
+  if [[ -n "${COMPONENTS:-}" || "${YES:-0}" == 1 ]] || ! { exec 4<"${TTY_IN:-/dev/tty}"; } 2>/dev/null; then
+    return 0
+  fi
+  printf '\n  %sGitHub CLI%s %s(pull requests, Actions runs and issues from the terminal)%s\n' "$c_yellow" "$c_reset" "$c_gray" "$c_reset"
+  local ans rc
+  while true; do
+    printf '%s' "  Log in to GitHub with gh now? (opens your browser at the end) [Y/n; s skip · q quit]: "
+    ANSWER_CAN_SKIP=1; read_answer ans 4; rc=$?; ANSWER_CAN_SKIP=0
+    if ((rc == 2)); then skip_component github_cli; break; fi
+    ((rc == 0)) || break
+    case "${ans,,}" in
+      ""|y|yes) GH_LOGIN_WANTED=1; break ;;
+      n|no) break ;;
+    esac
+    log_err "answer y or n"
+  done
+  exec 4<&-
+}
+
+# One browser login (device code). Uses orbit's SSH setup and makes no new key.
+# On WSL the browser opens through Windows. A failed login doesn't fail the step.
+gh_login() {
+  local label; label="$(github_account_label)"
+  log_info "logging in to GitHub${label:+: sign in as your \"$label\" GitHub account}"
+  local -a browser=()
+  [[ "${WIN_OK:-0}" == 1 ]] && browser=(GH_BROWSER="rundll32.exe url.dll,FileProtocolHandler")
+  env "${browser[@]}" gh auth login --hostname github.com --git-protocol ssh --skip-ssh-key --web \
+    <"${TTY_IN:-/dev/tty}" || log_warn "the GitHub login didn't finish"
+}
+
+gh_login_status() {
+  local user
+  if gh auth token >/dev/null 2>&1; then
+    user="$(gh config get -h github.com user 2>/dev/null)"
+    log_ok "logged in to GitHub${user:+ as $user}"
+  else
+    log_info "log in once (opens your browser; uses your SSH setup, no new key):"
+    log_info "  $GH_LOGIN_CMD"
+  fi
+}
+
+install_github_cli() {
+  if have gh; then
+    log_ok "GitHub CLI already installed ($(gh --version | head -1))"
+  else
+    install_gh_package || return 1
+  fi
+  [[ "$GH_LOGIN_WANTED" == 1 ]] && ! gh_logged_in && gh_login
+  gh_login_status
+}
+
+install_gh_package() {
+  local key; key="$(mktemp)"
+  download https://cli.github.com/packages/githubcli-archive-keyring.gpg "$key" "GitHub CLI signing key" \
+    || { rm -f "$key"; return 1; }
+  sudo install -d -m 755 /etc/apt/keyrings /etc/apt/sources.list.d \
+    && sudo install -m 644 "$key" "$GH_KEYRING" \
+    || { rm -f "$key"; log_err "could not add GitHub's signing key (needs sudo)"; return 1; }
+  rm -f "$key"
+  echo "deb [arch=$(dpkg --print-architecture) signed-by=$GH_KEYRING] https://cli.github.com/packages stable main" \
+    | sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null || return 1
+  spin "updating package lists" sudo apt-get update -qq || return 1
+  spin "installing gh with apt" sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gh \
+    || { log_err "apt could not install gh"; log_info "re-run ./install.sh and pick $(component_number github_cli)"; return 1; }
+  hash -r
+  log_ok "installed $(gh --version | head -1)"
+}
+
 # ---------- 8. herdr -----------------------------------------------------------
 install_herdr() {
   if have herdr; then log_ok "herdr already installed"; return 0; fi
@@ -585,6 +852,171 @@ install_claude_code() {
   log_info "running the official Claude Code installer (downloads ~100 MB)…"
   curl -fsSL --connect-timeout 20 https://claude.ai/install.sh | bash || return 1
   log_ok "installed Claude Code (run 'claude' to sign in)"
+}
+
+# ---------- 9b. Claude skills (plugin packs) -------------------------------------
+# Each pack is a Claude Code plugin from a GitHub marketplace; it installs whole.
+# claude/skills_catalog.txt lists every skill per pack, grouped by category.
+SKILL_PACK_KEYS=(superpowers mattpocock)
+declare -A SKILL_PACK_NAME=([superpowers]="superpowers" [mattpocock]="Matt Pocock skills")
+declare -A SKILL_PACK_TAG=([superpowers]="S" [mattpocock]="M")
+declare -A SKILL_PACK_REPO=([superpowers]="obra/superpowers-marketplace" [mattpocock]="mattpocock/skills")
+declare -A SKILL_PACK_PLUGIN=([superpowers]="superpowers@superpowers-marketplace" [mattpocock]="mattpocock-skills@mattpocock")
+declare -A SKILL_PACK_HOME=([superpowers]="github.com/obra/superpowers" [mattpocock]="github.com/mattpocock/skills")
+declare -A SKILL_PACKS_SELECTED=()
+
+skill_count() { grep -c "^[^#|]*|$1|" "$ORBIT_DIR/claude/skills_catalog.txt" 2>/dev/null || echo 0; }
+
+show_skills_catalog() {
+  local f="$ORBIT_DIR/claude/skills_catalog.txt" cat pack skill desc last="" k legend=""
+  [[ -f "$f" ]] || { log_warn "skills list not found ($f)"; return 0; }
+  for k in "${SKILL_PACK_KEYS[@]}"; do
+    legend+="  ${c_blue}[${SKILL_PACK_TAG[$k]}]${c_reset} ${SKILL_PACK_NAME[$k]}"
+  done
+  printf '\n  %sClaude skills, grouped by what they help with%s   %s\n' "$c_yellow" "$c_reset" "$legend"
+  while IFS='|' read -r cat pack skill desc; do
+    [[ -z "$cat" || "$cat" == \#* ]] && continue
+    if [[ "$cat" != "$last" ]]; then printf '\n  %s%s%s\n' "$c_green" "$cat" "$c_reset"; last="$cat"; fi
+    printf '    %s[%s]%s %-31s %s%s%s\n' "$c_blue" "${SKILL_PACK_TAG[$pack]:-?}" "$c_reset" "$skill" "$c_gray" "$desc" "$c_reset"
+  done <"$f"
+  printf '\n'
+}
+
+# The user typed s at an item's own question: drop it and show it as skipped.
+skip_component() { unset 'SELECTED[$1]'; SKIPPED[$1]=1; ORBIT_SKIP=0; log_info "skipping ${COMPONENT_NAME[$1]:-$1}"; }
+
+# Ask which packs to install (early, so the install runs unattended).
+# SKILL_PACKS="superpowers,mattpocock" (or "none") answers without asking.
+choose_skill_packs() {
+  local k
+  SKILL_PACKS_SELECTED=()
+  if [[ -n "${SKILL_PACKS:-}" ]]; then
+    [[ "$SKILL_PACKS" == none ]] && return 0
+    for k in ${SKILL_PACKS//,/ }; do
+      [[ -n "${SKILL_PACK_REPO[$k]:-}" ]] && SKILL_PACKS_SELECTED[$k]=1 || log_warn "unknown skill pack '$k' ignored"
+    done
+    return 0
+  fi
+  if [[ -n "${COMPONENTS:-}" || "${YES:-0}" == 1 ]] || ! { exec 4<"${TTY_IN:-/dev/tty}"; } 2>/dev/null; then
+    for k in "${SKILL_PACK_KEYS[@]}"; do SKILL_PACKS_SELECTED[$k]=1; done
+    return 0
+  fi
+
+  show_skills_catalog
+  printf '  %sSkill packs%s %s(each pack installs all of its skills)%s\n' "$c_yellow" "$c_reset" "$c_gray" "$c_reset"
+  local i=1 n=${#SKILL_PACK_KEYS[@]}
+  for k in "${SKILL_PACK_KEYS[@]}"; do
+    printf '   %s%2d)%s [%s] %-20s %2s skills   %s%s%s\n' "$c_blue" "$i" "$c_reset" "${SKILL_PACK_TAG[$k]}" \
+      "${SKILL_PACK_NAME[$k]}" "$(skill_count "$k")" "$c_gray" "${SKILL_PACK_HOME[$k]}" "$c_reset"
+    i=$((i + 1))
+  done
+  local ans tok ok rc
+  while true; do
+    printf '%s' "  Install which skill packs? (numbers like 1 2, all, or none; s skip · q quit): "
+    ANSWER_CAN_SKIP=1; read_answer ans 4; rc=$?; ANSWER_CAN_SKIP=0
+    if ((rc == 2)); then skip_component claude_skills; SKILL_PACKS_SELECTED=(); break; fi
+    ((rc == 0)) || break
+    ans="${ans//,/ }"
+    [[ "$ans" =~ ^[[:space:]]*all[[:space:]]*$ ]] && ans="$(seq -s ' ' 1 "$n")"
+    [[ "$ans" =~ ^[[:space:]]*none[[:space:]]*$ ]] && { SKILL_PACKS_SELECTED=(); break; }
+    ok=1; SKILL_PACKS_SELECTED=()
+    for tok in $ans; do
+      if [[ "$tok" =~ ^[0-9]+$ ]] && ((tok >= 1 && tok <= n)); then
+        SKILL_PACKS_SELECTED[${SKILL_PACK_KEYS[$((tok - 1))]}]=1
+      else
+        log_err "'$tok' isn't one of 1-$n"; ok=0; break
+      fi
+    done
+    ((ok)) || continue
+    ((${#SKILL_PACKS_SELECTED[@]})) || { log_err "type at least one number, all, or none"; continue; }
+    break
+  done
+  exec 4<&-
+}
+
+install_claude_skills() {
+  if ! have claude; then
+    log_err "Claude Code isn't installed yet"
+    log_info "re-run ./install.sh and pick $(component_number claude_code) $(component_number claude_skills)"
+    return 1
+  fi
+  if ((${#SKILL_PACKS_SELECTED[@]} == 0)); then log_info "no skill packs picked; nothing to do"; return 0; fi
+  local k name rc=0 installed
+  installed="$(claude plugin list 2>/dev/null || true)"
+  for k in "${SKILL_PACK_KEYS[@]}"; do
+    [[ -n "${SKILL_PACKS_SELECTED[$k]:-}" ]] || continue
+    name="${SKILL_PACK_NAME[$k]}"
+    if grep -qF "${SKILL_PACK_PLUGIN[$k]}" <<<"$installed"; then
+      log_ok "$name already installed (update with: claude plugin update ${SKILL_PACK_PLUGIN[$k]})"; continue
+    fi
+    spin "adding the $name marketplace (${SKILL_PACK_REPO[$k]})" \
+      claude plugin marketplace add "${SKILL_PACK_REPO[$k]}" || { rc=1; continue; }
+    spin "installing $name" claude plugin install "${SKILL_PACK_PLUGIN[$k]}" --scope user || { rc=1; continue; }
+    log_ok "$name: $(skill_count "$k") skills installed"
+  done
+  if ((rc != 0)); then
+    log_info "check your internet connection (GitHub must be reachable), then re-run ./install.sh and pick $(component_number claude_skills)"
+    return 1
+  fi
+  log_info "start a new 'claude' session to load them; list them with: claude plugin list"
+}
+
+# ---------- 9c. Claude status line (themes) -------------------------------------
+# claude/statusline.py draws Claude Code's bottom bar; the theme is kept in
+# ~/.config/orbit/claude-statusline.conf, so switching later doesn't touch settings.json.
+STATUSLINE_THEMES=(gruvbox boxed pills table gauge)
+CLAUDE_THEME_SELECTED=""
+
+statusline() { python3 "$ORBIT_DIR/claude/statusline.py" "$@"; }
+
+# Ask which theme (early, so the install runs unattended). CLAUDE_THEME answers it.
+# Unattended with no answer: keep the theme already chosen, else gruvbox.
+choose_claude_theme() {
+  local n=${#STATUSLINE_THEMES[@]} ans t
+  CLAUDE_THEME_SELECTED=""
+  if [[ -n "${CLAUDE_THEME:-}" ]]; then
+    for t in "${STATUSLINE_THEMES[@]}"; do [[ "$CLAUDE_THEME" == "$t" ]] && CLAUDE_THEME_SELECTED="$t"; done
+    [[ "$CLAUDE_THEME" =~ ^[0-9]+$ ]] && ((10#$CLAUDE_THEME >= 1 && 10#$CLAUDE_THEME <= n)) \
+      && CLAUDE_THEME_SELECTED="${STATUSLINE_THEMES[$((10#$CLAUDE_THEME - 1))]}"
+    [[ -n "$CLAUDE_THEME_SELECTED" ]] || log_warn "unknown CLAUDE_THEME '$CLAUDE_THEME' ignored"
+    return 0
+  fi
+  if [[ -n "${COMPONENTS:-}" || "${YES:-0}" == 1 ]] || ! { exec 4<"${TTY_IN:-/dev/tty}"; } 2>/dev/null; then
+    return 0
+  fi
+  printf '\n  %sClaude status line%s %s(the bar under Claude Code; sample numbers)%s\n\n' "$c_yellow" "$c_reset" "$c_gray" "$c_reset"
+  statusline --list
+  local rc
+  while true; do
+    printf '%s' "  Which one? (1-$n; s skip · q quit): "
+    ANSWER_CAN_SKIP=1; read_answer ans 4; rc=$?; ANSWER_CAN_SKIP=0
+    if ((rc == 2)); then skip_component claude_statusline; break; fi
+    ((rc == 0)) || break
+    ans="${ans//[[:space:]]/}"
+    if [[ "$ans" =~ ^[0-9]+$ ]] && ((10#$ans >= 1 && 10#$ans <= n)); then   # 10#: "08" isn't octal
+      CLAUDE_THEME_SELECTED="${STATUSLINE_THEMES[$((10#$ans - 1))]}"; break
+    fi
+    log_err "'$ans' isn't one of 1-$n"
+  done
+  exec 4<&-
+}
+
+install_claude_statusline() {
+  if ! have claude; then
+    log_err "Claude Code isn't installed yet"
+    log_info "re-run ./install.sh and pick $(component_number claude_code) $(component_number claude_statusline)"
+    return 1
+  fi
+  local conf="${XDG_CONFIG_HOME:-$HOME/.config}/orbit/claude-statusline.conf" theme="$CLAUDE_THEME_SELECTED"
+  if [[ -z "$theme" ]]; then
+    [[ -f "$conf" ]] && theme="$(statusline --current 2>/dev/null)"
+    [[ -n "$theme" ]] || theme=gruvbox
+  fi
+  statusline --set "$theme" >/dev/null || return 1
+  statusline --install 2>&1 | while IFS= read -r line; do log_info "$line"; done
+  statusline --check || { log_err "could not set the status line in ~/.claude/settings.json"; return 1; }
+  log_ok "Claude status line: $theme (switch any time: orbit claude-theme)"
+  log_info "costs show in $(statusline --get currency); to change it set currency= and usd_rate= in $conf"
 }
 
 # ---------- 10. VS Code (Windows) ----------------------------------------------
@@ -623,8 +1055,8 @@ BOX
   fi
   local ans
   while true; do
-    printf '%s' "  [i] install VS Code first (opens the download page and exits)   [c] continue anyway: "
-    read -r -u 4 ans || break
+    printf '%s' "  [i] install VS Code first (opens the download page and exits)   [c] continue anyway   [q] quit: "
+    read_answer ans 4 || break
     case "$ans" in
       [Ii]*)
         have explorer.exe && explorer.exe "https://code.visualstudio.com/download" >/dev/null 2>&1 || true
@@ -680,12 +1112,15 @@ configure_windows_apps() {
 # Order matters: each item comes after the things it needs.
 #   git -> git_accounts (needs git; asks its questions early so the rest runs unattended)
 #   nerd_font -> oh_my_posh (icons) ; nerd_font + vscode -> windows_apps (sets both to the font)
-COMPONENT_KEYS=(git git_accounts zsh nerd_font oh_my_posh vscode windows_apps miniconda zoxide herdr claude_code)
+#   claude_code -> claude_skills, claude_statusline (both change Claude Code)
+#   github_cli last: needs only git (always first); last keeps items 1-13 numbered as before
+COMPONENT_KEYS=(git git_accounts zsh nerd_font oh_my_posh vscode windows_apps miniconda zoxide herdr claude_code claude_skills claude_statusline github_cli)
 declare -A COMPONENT_NAME=(
   [zsh]="zsh"                 [git]="Git"                  [git_accounts]="Git accounts (SSH)"
   [oh_my_posh]="oh-my-posh"   [nerd_font]="Nerd Font"      [miniconda]="Miniconda"
   [zoxide]="zoxide"           [herdr]="herdr"              [claude_code]="Claude Code"
-  [vscode]="VS Code"          [windows_apps]="Terminal look"
+  [vscode]="VS Code"          [windows_apps]="Terminal look"  [claude_skills]="Claude skills"
+  [claude_statusline]="Claude status line"  [github_cli]="GitHub CLI"
 )
 declare -A COMPONENT_DESC=(
   [zsh]="Zsh as your default shell, with autosuggestions and syntax highlighting"
@@ -697,6 +1132,9 @@ declare -A COMPONENT_DESC=(
   [zoxide]="Smarter cd: jump to folders with  z <name>"
   [herdr]="Terminal multiplexer for running AI coding agents"
   [claude_code]="Anthropic's coding agent for the terminal"
+  [claude_skills]="Skill packs for Claude Code: superpowers, Matt Pocock (you pick)"
+  [claude_statusline]="5 designs for Claude Code's bottom bar: model, context, cost, limits (you pick)"
+  [github_cli]="gh: pull requests, Actions runs and issues from the terminal"
   [vscode]="VS Code on Windows + WSL, Python and Jupyter extensions"
   [windows_apps]="Set Windows Terminal + VS Code to the Nerd Font and Gruvbox colours"
 )
@@ -705,6 +1143,9 @@ declare -A COMPONENT_FN=(
   [oh_my_posh]=install_oh_my_posh   [nerd_font]=install_nerd_font    [miniconda]=install_miniconda
   [zoxide]=install_zoxide           [herdr]=install_herdr            [claude_code]=install_claude_code
   [vscode]=install_vscode           [windows_apps]=configure_windows_apps
+  [claude_skills]=install_claude_skills
+  [claude_statusline]=install_claude_statusline
+  [github_cli]=install_github_cli
 )
 declare -A COMPONENT_WINDOWS_ONLY=([vscode]=1 [windows_apps]=1)
 declare -A SELECTED=()
@@ -804,14 +1245,14 @@ choose_components() {
 
   local ans
   while true; do
-    printf '%s' "  Do you want to install everything in this list? [y/n/q to quit]: "; read -r -u 4 ans || { select_all; break; }
+    printf '%s' "  Do you want to install everything in this list? [y/n, q or Ctrl+C to quit]: "
+    read_answer ans 4 || { select_all; break; }
     case "$ans" in
       [Yy]|[Yy][Ee][Ss]) select_all; break ;;
-      [Qq]|[Qq][Uu][Ii][Tt]) printf '  Nothing installed. Bye!\n'; exit 0 ;;
       [Nn]|[Nn][Oo])
         while true; do
           printf '\n  Type the numbers you want, separated by spaces or commas (ranges like 2-5 work).\n'
-          printf '%s' "  Install: "; read -r -u 4 ans || return 1
+          printf '%s' "  Install: "; read_answer ans 4 || return 1
           parse_selection "$ans" || continue
           printf '\n  You picked:\n'
           local k
@@ -823,7 +1264,11 @@ choose_components() {
             && log_warn "oh-my-posh needs a Nerd Font for its icons; add $nf unless you already have one"
           [[ -n "${SELECTED[windows_apps]:-}" && -z "${SELECTED[nerd_font]:-}" ]] \
             && log_warn "'Terminal look' points the terminal at the Nerd Font; add $nf unless it's already installed"
-          printf '%s' "  Install these? [Y/n]: "; read -r -u 4 ans || break
+          [[ -n "${SELECTED[claude_skills]:-}" && -z "${SELECTED[claude_code]:-}" ]] && ! have claude \
+            && log_warn "Claude skills need Claude Code; add $(component_number claude_code)"
+          [[ -n "${SELECTED[claude_statusline]:-}" && -z "${SELECTED[claude_code]:-}" ]] && ! have claude \
+            && log_warn "the Claude status line needs Claude Code; add $(component_number claude_code)"
+          printf '%s' "  Install these? [Y/n, q to quit]: "; read_answer ans 4 || break
           [[ "$ans" =~ ^[Nn] ]] && continue
           break
         done
@@ -836,19 +1281,27 @@ choose_components() {
 
 # ---------- main ---------------------------------------------------------------
 main() {
-  resolve_repo_dir "$@"
+  resolve_repo_dir "$@"   # may re-launch from ~/orbit, so set up the terminal after it
+  term_setup
   detect_env
   show_intro
   check_vscode_first
   choose_components
+  [[ -n "${SELECTED[claude_skills]:-}" ]] && choose_skill_packs
+  [[ -n "${SELECTED[claude_statusline]:-}" ]] && choose_claude_theme
+  [[ -n "${SELECTED[github_cli]:-}" ]] && choose_github_login
   printf '\n%s\n' "${c_yellow}Setting up from $ORBIT_DIR (WSL: $IS_WSL, Windows steps: $WIN_OK)${c_reset}"
   sudo -v || { log_err "sudo is required"; exit 1; }
 
-  run_step "Base packages" install_base_packages
   local key
+  STEPS_TODO=("Base packages")
+  for key in "${COMPONENT_KEYS[@]}"; do [[ -n "${SELECTED[$key]:-}" ]] && STEPS_TODO+=("${COMPONENT_NAME[$key]}"); done
+  run_step "Base packages" install_base_packages
   for key in "${COMPONENT_KEYS[@]}"; do
     if [[ -n "${SELECTED[$key]:-}" ]]; then
       run_step "${COMPONENT_NAME[$key]}" "${COMPONENT_FN[$key]}"
+    elif [[ -n "${SKIPPED[$key]:-}" ]]; then
+      STEP_RESULTS+=("${c_gray}– ${COMPONENT_NAME[$key]} (skipped)${c_reset}")
     else
       STEP_RESULTS+=("${c_gray}– ${COMPONENT_NAME[$key]} (not selected)${c_reset}")
     fi
@@ -856,8 +1309,26 @@ main() {
 
   printf '\n%sSummary%s\n' "$c_blue" "$c_reset"
   printf '  %s\n' "${STEP_RESULTS[@]}"
-  printf '\n%sDone.%s Close and reopen Windows Terminal to load the changes.\n' "$c_green" "$c_reset"
+  printf '\n%sDone.%s\n' "$c_green" "$c_reset"
   printf '  %sRe-run ./install.sh any time to add the things you skipped.%s\n' "$c_gray" "$c_reset"
+  printf '  %sCheck the setup any time with:%s orbit doctor\n' "$c_gray" "$c_reset"
+  reload_shell
+}
+
+# Replace the installer with a fresh login zsh, so this terminal picks up the new
+# shell, prompt and PATH without being reopened. Other open shells (other tabs,
+# herdr panes) get a "type orbit --reload" notice from zshrc on their next prompt.
+# ORBIT_NO_RELOAD=1 skips it (the Windows launcher sets it).
+reload_shell() {
+  local zsh_bin
+  if [[ "${ORBIT_NO_RELOAD:-0}" == 1 || ! -t 0 || ! -t 1 ]] || ! zsh_bin="$(command -v zsh)"; then
+    printf '  Open a new terminal (or type %sorbit --reload%s in open ones) to load the changes.\n' "$c_green" "$c_reset"
+    return 0
+  fi
+  printf '\n%sReloading your shell with the new setup…%s\n' "$c_yellow" "$c_reset"
+  printf '  %sOther open tabs and herdr panes: type%s orbit --reload %sthere. New fonts may need Windows Terminal restarted.%s\n' \
+    "$c_gray" "$c_reset" "$c_gray" "$c_reset"
+  term_restore; exec "$zsh_bin" -l
 }
 
 [[ -n "${INSTALL_SH_NO_MAIN:-}" ]] || main "$@"

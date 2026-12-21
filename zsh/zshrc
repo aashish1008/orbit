@@ -53,18 +53,19 @@ if [[ -z "$SSH_AUTH_SOCK" ]] || { ssh-add -l >/dev/null 2>&1; [[ $? -eq 2 ]]; };
 fi
 
 # ---------- git accounts ---------------------------------------------------------
-# gclone <url> [dir]: clone with the account that owns the current folder.
-# (git's per-folder config only kicks in after a repo exists, so clone needs help.)
+# gclone <url> [dir]: clone with the account this folder uses (its main folder or
+# any folder rule from `orbit account`). git's per-folder identity only kicks in
+# once a repo exists, so the clone itself needs the right SSH host alias.
 gclone() {
   local url="$1"; shift
-  local f="$HOME/.config/git/accounts" label name email host alias folder key settings
-  if [[ -f "$f" ]]; then
-    while IFS='|' read -r label name email host alias folder key settings; do
-      if [[ -n "$folder" && "$alias" != "$host" && "$PWD/" == "$folder/"* ]]; then
-        url="${url/git@$host:/git@$alias:}"
-        url="${url/https:\/\/$host\//git@$alias:}"
-        print -P "%F{#928374}using git account: $label%f"
-      fi
+  local f="$HOME/.config/git/accounts" want label name email host alias rest
+  want="$(bash "$HOME/orbit/bin/orbit-account" --label 2>/dev/null)"
+  if [[ -n "$want" && -f "$f" ]]; then
+    while IFS='|' read -r label name email host alias rest; do
+      [[ "$label" == "$want" && -n "$alias" && "$alias" != "$host" ]] || continue
+      url="${url/git@$host:/git@$alias:}"
+      url="${url/https:\/\/$host\//git@$alias:}"
+      print -P "%F{#928374}using git account: $label%f"
     done <"$f"
   fi
   git clone "$url" "$@"
@@ -75,6 +76,21 @@ gwho() {
   echo "email: $(git config user.email)"
   local r; r="$(git remote get-url origin 2>/dev/null)" && echo "remote: $r"
 }
+# Prompt: ORBIT_GIT_ACCOUNT = "<name> (<label>)" of the account this folder uses,
+# matched by user.email against ~/.config/git/accounts. Runs before oh-my-posh.
+_orbit_git_account() {
+  local f="$HOME/.config/git/accounts" email label name e rest
+  ORBIT_GIT_ACCOUNT=""
+  email="$(git config user.email 2>/dev/null)"
+  if [[ -n "$email" && -f "$f" ]]; then
+    while IFS='|' read -r label name e rest; do
+      [[ "$e" == "$email" ]] && { ORBIT_GIT_ACCOUNT="$name ($label)"; break; }
+    done <"$f"
+  fi
+  [[ -z "$ORBIT_GIT_ACCOUNT" ]] && ORBIT_GIT_ACCOUNT="$(git config user.name 2>/dev/null)"
+  export ORBIT_GIT_ACCOUNT
+}
+precmd_functions=(_orbit_git_account "${precmd_functions[@]}")
 alias gaccounts='column -t -s"|" -N LABEL,NAME,EMAIL,HOST,ALIAS,FOLDER,KEY,URL ~/.config/git/accounts 2>/dev/null | cut -c1-140'
 
 # ---------- aliases --------------------------------------------------------------
@@ -93,8 +109,65 @@ alias glog='git log --oneline --graph --decorate -20'
 alias ca='conda activate'
 alias cda='conda deactivate'
 alias cl='claude'
-alias reload='exec zsh'
-alias orbit='cd ~/orbit'
+
+# ---------- orbit command ---------------------------------------------------------
+#   orbit            go to ~/orbit
+#   orbit --reload   restart this shell with the latest orbit config
+#   orbit account    which git account this folder uses; `orbit account <label>` sets it
+#   orbit doctor     check the whole setup and say how to fix problems (read-only)
+#   orbit claude-theme   pick the Claude Code status line design; `orbit claude-theme 3` switches to #3
+#   orbit --help     show this help
+# Shells from orbit 1.0.x had `alias orbit='cd ~/orbit'`; drop it, or re-sourcing
+# this file fails to parse and `orbit --reload` turns into `cd ~/orbit --reload`.
+unalias orbit 2>/dev/null
+_orbit_claude_theme() {
+  local sl="$HOME/orbit/claude/statusline.py" pick="${1:-}"
+  local -a names=("${(@f)$(python3 "$sl" --names)}")
+  if [[ -z "$pick" ]]; then
+    python3 "$sl" --list || return 1
+    while true; do
+      printf '  Which one? (1-%d or a name, q to cancel): ' ${#names}
+      read -r pick || return 1
+      pick="${pick//[[:space:]]/}"
+      [[ "${pick:l}" == (q|quit) ]] && { print "  Cancelled; nothing changed."; return 0; }
+      [[ "$pick" == <1-> && "$pick" -ge 1 && "$pick" -le ${#names} ]] && break
+      (( ${names[(Ie)$pick]} )) && break
+      print -u2 "  '$pick' isn't one of 1-${#names} or ${(j:, :)names}"
+    done
+  fi
+  python3 "$sl" --set "$pick" || return 1
+  python3 "$sl" --install | sed 's/^/  /' || return 1
+  print "  The status line updates on Claude Code's next refresh (or start a new claude session)."
+}
+orbit() {
+  case "${1:-}" in
+    "")           cd "$HOME/orbit" ;;
+    -r|--reload)  exec zsh ;;
+    account)      shift; bash "$HOME/orbit/bin/orbit-account" "$@" ;;
+    doctor)       shift; bash "$HOME/orbit/bin/orbit-doctor" "$@" ;;
+    claude-theme) shift; _orbit_claude_theme "$@" ;;
+    -h|--help)    print "usage: orbit [--reload | account … | doctor | claude-theme [N] | --help]"
+                  print "  orbit            go to ~/orbit"
+                  print "  orbit --reload   restart this shell with the latest orbit config"
+                  print "  orbit account    which git account this folder uses (orbit account --help)"
+                  print "  orbit doctor     check the setup and say how to fix problems"
+                  print "  orbit claude-theme   pick the Claude Code status line design (1-5)" ;;
+    *)            print -u2 "orbit: unknown option '$1' (see: orbit --help)"; return 1 ;;
+  esac
+}
+
+# ---------- "config changed" notice -----------------------------------------------
+# Long-lived shells (other tabs, herdr panes) don't see a new ~/.zshrc until they
+# restart. When orbit's zshrc changes (install, git pull), say so once per shell.
+zmodload -F zsh/stat b:zstat 2>/dev/null
+_orbit_rc_mtime="$(zstat +mtime "$HOME/.zshrc" 2>/dev/null)"
+_orbit_config_changed() {
+  local now; now="$(zstat +mtime "$HOME/.zshrc" 2>/dev/null)" || return
+  [[ -n "$_orbit_rc_mtime" && "$now" != "$_orbit_rc_mtime" ]] || return
+  _orbit_rc_mtime="$now"
+  print -P "%F{#fabd2f}orbit: your shell config changed. Type %F{#b8bb26}orbit --reload%F{#fabd2f} to load it.%f"
+}
+precmd_functions+=(_orbit_config_changed)
 alias explorer='explorer.exe'           # open Windows Explorer: explorer .
 
 # ---------- plugins (syntax highlighting must be last) ---------------------------

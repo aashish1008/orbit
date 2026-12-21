@@ -1,0 +1,246 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2088  # messages show paths as ~/… on purpose (display text)
+# ------------------------------------------------------------------------------
+# orbit doctor: check this machine's orbit setup and say how to fix what's wrong.
+# Run it as `orbit doctor` from zsh. Read-only: it never changes anything.
+#
+#   orbit doctor            all checks, including an SSH login test per account
+#   orbit doctor --offline  skip the SSH login tests (no network)
+#
+# Exit code: 0 when nothing is broken (warnings are fine), 1 when something is.
+# ------------------------------------------------------------------------------
+set -uo pipefail
+
+ORBIT_HOME="${ORBIT_DIR:-$HOME/orbit}"
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"   # use the orbit-account next to this script
+NERD_FONT="${NERD_FONT:-JetBrainsMono}"
+ACCOUNTS_FILE="$HOME/.config/git/accounts"
+SSH_BLOCK_START="# >>> orbit git accounts >>>"
+SSH_BLOCK_END="# <<< orbit git accounts <<<"
+NERD_FONT_FACE="${NERD_FONT_FACE:-JetBrainsMono Nerd Font}"
+OFFLINE=0
+
+if [[ -t 1 ]]; then
+  c_reset=$'\e[0m'; c_green=$'\e[38;2;184;187;38m'; c_yellow=$'\e[38;2;250;189;47m'
+  c_red=$'\e[38;2;251;73;52m'; c_gray=$'\e[38;2;146;131;116m'; c_blue=$'\e[38;2;131;165;152m'
+else
+  c_reset=""; c_green=""; c_yellow=""; c_red=""; c_gray=""; c_blue=""
+fi
+N_OK=0; N_WARN=0; N_BAD=0
+section() { printf '\n%s%s%s\n' "$c_blue" "$*" "$c_reset"; }
+ok()   { N_OK=$((N_OK + 1));     printf '  %s✓%s %s\n' "$c_green" "$c_reset" "$*"; }
+warn() { N_WARN=$((N_WARN + 1)); printf '  %s!%s %s\n' "$c_yellow" "$c_reset" "$*"; }
+bad()  { N_BAD=$((N_BAD + 1));   printf '  %s✗%s %s\n' "$c_red" "$c_reset" "$*"; }
+skip() { printf '  %s– %s%s\n' "$c_gray" "$*" "$c_reset"; }
+fix()  { printf '      %s→ %s%s\n' "$c_gray" "$*" "$c_reset"; }
+have() { command -v "$1" >/dev/null 2>&1; }
+pretty() { local p="$1"; [[ "$p" == "$HOME" || "$p" == "$HOME/"* ]] && p="~${p#"$HOME"}"; printf '%s' "$p"; }
+links_to() { [[ -L "$1" && "$(readlink -f "$1")" == "$(readlink -f "$2")" ]]; }
+
+check_orbit() {
+  section "orbit"
+  if [[ -f "$ORBIT_HOME/install.sh" ]]; then
+    ok "orbit $(cat "$ORBIT_HOME/VERSION" 2>/dev/null || echo '?') in $(pretty "$ORBIT_HOME")"
+  else
+    bad "orbit not found in $(pretty "$ORBIT_HOME")"; fix "clone it there, or set ORBIT_DIR"; return
+  fi
+  if links_to "$HOME/.zshrc" "$ORBIT_HOME/zsh/zshrc"; then ok "~/.zshrc is orbit's"
+  else bad "~/.zshrc is not linked to orbit"; fix "cd ~/orbit && ./install.sh, pick zsh"; fi
+  if links_to "$HOME/.config/posh/orbit.omp.json" "$ORBIT_HOME/posh/orbit.omp.json"; then ok "prompt theme is orbit's"
+  else bad "prompt theme is not linked to orbit"; fix "cd ~/orbit && ./install.sh, pick oh-my-posh"; fi
+}
+
+check_shell() {
+  section "Shell and prompt"
+  local login_shell; login_shell="$(getent passwd "$USER" | cut -d: -f7)"
+  if [[ "$login_shell" == */zsh ]]; then ok "default shell is zsh"
+  else warn "default shell is ${login_shell:-unknown}, not zsh"; fix "chsh -s \"\$(command -v zsh)\""; fi
+  if have oh-my-posh; then ok "oh-my-posh $(oh-my-posh version 2>/dev/null)"
+  else bad "oh-my-posh is not installed"; fix "cd ~/orbit && ./install.sh, pick oh-my-posh"; fi
+  if grep -qi microsoft /proc/version 2>/dev/null; then
+    # Windows Terminal and VS Code use the Windows copy of the font (per-user or system-wide).
+    if compgen -G "/mnt/c/Users/*/AppData/Local/Microsoft/Windows/Fonts/${NERD_FONT}NerdFont-*.ttf" >/dev/null \
+       || compgen -G "/mnt/c/Windows/Fonts/${NERD_FONT}NerdFont-*.ttf" >/dev/null; then
+      ok "$NERD_FONT_FACE installed on Windows (used by Windows Terminal and VS Code)"
+    else
+      warn "$NERD_FONT_FACE not found on Windows: prompt icons show as boxes"
+      fix "cd ~/orbit && ./install.sh, pick Nerd Font"
+    fi
+  fi
+  if have fc-list && grep -qF "$NERD_FONT_FACE" <<<"$(fc-list 2>/dev/null)"; then ok "$NERD_FONT_FACE installed on Linux"
+  else skip "$NERD_FONT_FACE not installed on Linux (only Linux GUI apps use it)"; fi
+  if grep -qi microsoft /proc/version 2>/dev/null; then
+    if have git.exe; then ok "git.exe found (fast git status in the prompt on /mnt/c)"
+    else warn "git.exe not on PATH: the prompt uses Linux git in /mnt/c repos (slower)"
+         fix "fine to ignore; or install Git for Windows and keep Windows paths in WSL's PATH"; fi
+  fi
+}
+
+check_git() {
+  section "Git"
+  if ! have git; then bad "git is not installed"; fix "sudo apt install git"; return; fi
+  ok "$(git --version)"
+  local n e
+  n="$(git config --global user.name 2>/dev/null)"; e="$(git config --global user.email 2>/dev/null)"
+  if [[ -n "$n" && -n "$e" ]]; then ok "default identity: $n <$e>"
+  else bad "no global user.name / user.email"; fix "cd ~/orbit && ./install.sh, pick Git accounts"; fi
+}
+
+# Is this private key passphrase-protected and not loaded in the agent?
+key_locked() {
+  local key="$1" fp
+  ssh-keygen -y -P "" -f "$key" >/dev/null 2>&1 && return 1          # no passphrase
+  fp="$(ssh-keygen -lf "$key.pub" 2>/dev/null | awk '{print $2}')"
+  [[ -n "$fp" ]] && grep -qF "$fp" <<<"$(ssh-add -l 2>/dev/null)" && return 1  # loaded
+  return 0
+}
+
+check_accounts() {
+  section "Git accounts"
+  if [[ ! -s "$ACCOUNTS_FILE" ]]; then skip "no git accounts set up (optional: ./install.sh, pick Git accounts)"; return; fi
+  local in_block=""
+  [[ -f "$HOME/.ssh/config" ]] && in_block="$(awk -v s="$SSH_BLOCK_START" -v e="$SSH_BLOCK_END" '$0==s{on=1;next} $0==e{on=0} on' "$HOME/.ssh/config")"
+  local label name email host alias folder key settings perm out
+  while IFS='|' read -r label name email host alias folder key settings; do
+    [[ -z "$label" ]] && continue
+    printf '  %s%s%s  %s <%s>  %s\n' "$c_reset" "$label" "$c_reset" "$name" "$email" "$c_gray$host$c_reset"
+    if [[ ! -f "$key" ]]; then bad "  SSH key missing: $(pretty "$key")"; fix "re-run ./install.sh, pick Git accounts"; continue; fi
+    perm="$(stat -c %a "$key" 2>/dev/null)"
+    if [[ "$perm" == 600 || "$perm" == 400 ]]; then ok "  key $(pretty "$key")"
+    else bad "  key $(pretty "$key") is readable by others ($perm); ssh will refuse it"; fix "chmod 600 $(pretty "$key")"; fi
+    if grep -qxF "Host $alias" <<<"$in_block"; then ok "  SSH config entry: $alias"
+    else bad "  no 'Host $alias' in orbit's block in ~/.ssh/config"; fix "re-run ./install.sh, pick Git accounts"; fi
+    if ((OFFLINE)); then skip "  SSH login test skipped (--offline)"; continue; fi
+    if key_locked "$key"; then
+      warn "  key is locked (passphrase not entered yet), so the login test was skipped"
+      fix "ssh-add $(pretty "$key")   (or just run a git command and type the passphrase)"; continue
+    fi
+    out="$(ssh -T -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new "git@$alias" 2>&1 </dev/null)"
+    # Each host says "you are in" differently; Azure DevOps accepts the key, then
+    # refuses a shell ("shell request failed on channel 0"). A wrong key gets "Permission denied".
+    if grep -qiE "successfully authenticated|welcome to gitlab|authenticated via|shell access is not supported|shell request failed on channel" <<<"$out"; then
+      ok "  SSH login works"
+    else
+      bad "  SSH login failed: $(head -1 <<<"$out" | tr -d '\r')"
+      fix "check the key is added to the right $host account: $settings"
+    fi
+  done <"$ACCOUNTS_FILE"
+}
+
+check_folder_rules() {
+  [[ -s "$ACCOUNTS_FILE" ]] || return
+  section "Folder rules (orbit account)"
+  local tool="$SELF_DIR/orbit-account" line folder label n=0
+  while IFS= read -r line; do
+    [[ "$line" == *"|"* ]] || continue
+    n=$((n + 1)); folder="${line%|*}"; label="${line##*|}"
+    if [[ ! -d "$folder" ]]; then
+      warn "$(pretty "$folder") → $label, but the folder no longer exists"
+      fix "orbit account --remove \"$(pretty "$folder")\""
+    elif [[ ! -f "$HOME/.config/git/accounts.d/$label.gitconfig" ]]; then
+      bad "$(pretty "$folder") → $label, but its settings file is missing"
+      fix "orbit account $label \"$(pretty "$folder")\""
+    else
+      ok "$(pretty "$folder") → $label"
+    fi
+  done < <(bash "$tool" --dump 2>/dev/null)
+  ((n)) || skip "none (every repo outside them uses the default account)"
+}
+
+check_this_repo() {
+  git rev-parse --git-dir >/dev/null 2>&1 || return
+  section "This repo ($(basename "$(git rev-parse --show-toplevel)"))"
+  local label email local_email name=""
+  label="$(bash "$SELF_DIR/orbit-account" --label 2>/dev/null)"
+  email="$(git config user.email 2>/dev/null)"
+  [[ -n "$label" && -s "$ACCOUNTS_FILE" ]] && name="$(awk -F'|' -v l="$label" '$1==l{print $2; exit}' "$ACCOUNTS_FILE")"
+  local_email="$(git config --local user.email 2>/dev/null)"
+  if [[ -n "$local_email" ]]; then
+    warn "commits as <$local_email>, set in this repo's .git/config; the folder rule says ${name:-?} ($label)"
+    fix "to follow the folder rule: git config --local --unset user.email"
+  elif [[ -n "$label" ]]; then
+    ok "commits as ${name:-?} ($label) <$email>"
+  else
+    ok "commits as <$email>"
+  fi
+}
+
+check_tools() {
+  section "Tools"
+  local t v
+  for t in conda zoxide herdr claude code; do
+    if have "$t" && [[ "$t" == code ]]; then
+      # Don't run it: VS Code's WSL helper may start downloading its server first.
+      ok "code  $c_gray(VS Code: $(command -v code))$c_reset"
+    elif have "$t"; then
+      v="$("$t" --version 2>/dev/null | head -1 | tr -d '\r')"
+      ok "$t${v:+  $c_gray$v$c_reset}"
+    elif [[ "$t" == conda && -x "$HOME/miniconda3/bin/conda" ]]; then
+      ok "conda (in ~/miniconda3; open a new shell to load it)"
+    else
+      skip "$t not installed (optional)"
+    fi
+  done
+  if have gh; then   # the login is read locally (no network), so --offline works too
+    v="$(gh --version 2>/dev/null | head -1)"
+    if gh auth token >/dev/null 2>&1; then
+      local gh_user; gh_user="$(gh config get -h github.com user 2>/dev/null)"
+      ok "gh  $c_gray$v${gh_user:+, logged in as $gh_user}$c_reset"
+    else
+      warn "GitHub CLI isn't logged in"; fix "gh auth login --git-protocol ssh --skip-ssh-key"
+    fi
+  else
+    skip "gh not installed (optional)"
+  fi
+  if have claude; then
+    local sl="$SELF_DIR/../claude/statusline.py" conf="${XDG_CONFIG_HOME:-$HOME/.config}/orbit/claude-statusline.conf"
+    if python3 "$sl" --check 2>/dev/null; then
+      ok "Claude status line: $(python3 "$sl" --current 2>/dev/null)"
+    elif [[ -f "$conf" ]]; then   # set up once, then replaced or removed
+      warn "Claude status line isn't orbit's (or isn't set)"; fix "orbit claude-theme"
+    else
+      skip "Claude status line not set up (optional: orbit claude-theme)"
+    fi
+    local plugins; plugins="$(claude plugin list 2>/dev/null)"
+    local p
+    for p in superpowers@superpowers-marketplace mattpocock-skills@mattpocock; do
+      if grep -qF "$p" <<<"$plugins"; then ok "Claude skill pack ${p%@*}"
+      else skip "Claude skill pack ${p%@*} not installed (optional)"; fi
+    done
+  fi
+}
+
+usage() {
+  cat <<EOF
+usage: orbit doctor [--offline]
+
+Checks orbit, the shell and prompt, git, each git account (SSH key, SSH
+config and a login test), folder rules, the repo you're in, and tools.
+It only reads; it changes nothing. --offline skips the SSH login tests.
+EOF
+}
+
+main() {
+  case "${1:-}" in
+    -h|--help) usage; return 0 ;;
+    --offline) OFFLINE=1 ;;
+    "") ;;
+    *) printf 'orbit doctor: unknown option %s\n' "$1" >&2; usage >&2; return 1 ;;
+  esac
+  printf '%sorbit doctor%s %s(read-only)%s\n' "$c_blue" "$c_reset" "$c_gray" "$c_reset"
+  check_orbit
+  check_shell
+  check_git
+  check_accounts
+  check_folder_rules
+  check_this_repo
+  check_tools
+  printf '\n'
+  if ((N_BAD)); then
+    printf '%s%d problem(s)%s, %d warning(s), %d ok. Follow the → lines above.\n' "$c_red" "$N_BAD" "$c_reset" "$N_WARN" "$N_OK"
+    return 1
+  fi
+  printf '%sAll good%s: %d ok, %d warning(s).\n' "$c_green" "$c_reset" "$N_OK" "$N_WARN"
+}
+
+main "$@"
