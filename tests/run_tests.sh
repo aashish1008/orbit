@@ -453,9 +453,22 @@ expect_has "Ctrl+C prints the summary" "After (not started)" "$(plain <<<"$out")
 
 if command -v script >/dev/null; then
   # A real (pseudo) terminal: keys are read one by one.
+  # type_when_reading <ttyfile> <keys>: type only once the script's question is reading keys.
+  # read_answer puts the terminal in raw mode (-icanon) only while it waits for a key; keys
+  # typed before that go through the kernel's line editing (in the C locale, Backspace then
+  # erases one byte of é), so a fixed sleep fails on a slow machine. Gives up after 15 s.
+  type_when_reading() {
+    local i dev
+    for ((i = 0; i < 150; i++)); do
+      dev="$(cat "$1" 2>/dev/null)"
+      [[ -n "$dev" ]] && grep -q -- '-icanon' <<<"$(stty -a -F "$dev" 2>/dev/null)" && break
+      sleep 0.1
+    done
+    printf '%b' "$2"
+  }
   PTYS="$(mktemp)"
-  printf 'cd %q\nINSTALL_SH_NO_MAIN=1 bash -c '"'"'source ./install.sh; term_setup; exec 4</dev/tty; read_answer a 4; echo "ANSWER=[$a]"'"'"'\nstty -a\n' "$REPO" >"$PTYS"
-  pty() { (sleep 2; printf '%b' "$1") | timeout 15 script -qec "bash $PTYS" /dev/null | tr -d '\r' | sed $'s/\e\\[[0-9;]*m//g'; }
+  printf 'tty >%q\ncd %q\nINSTALL_SH_NO_MAIN=1 bash -c '"'"'source ./install.sh; term_setup; exec 4</dev/tty; read_answer a 4; echo "ANSWER=[$a]"'"'"'\nstty -a\n' "$PTYS.tty" "$REPO" >"$PTYS"
+  pty() { rm -f "$PTYS.tty"; type_when_reading "$PTYS.tty" "$1" | timeout 15 script -qec "bash $PTYS" /dev/null | tr -d '\r' | sed $'s/\e\\[[0-9;]*m//g'; }
   out="$(pty 'ab\x7fc\r')"
   expect_has "terminal: typing and backspace give the right answer" "ANSWER=[ac]" "$out"
   out="$(pty '1\x1b[A\r')"
@@ -495,9 +508,10 @@ section "Installer quit/skip: Ctrl+C at questions and minor fixes"
 expect_has "the menu offers Ctrl+C to quit (works in herdr too)" "Ctrl+C to quit" "$(grep -o 'install everything in this list?[^"]*' install.sh)"
 if command -v script >/dev/null; then
   MN="$(mktemp -d)"
-  # mkpty <file> <env/redirect prefix> <code after source>: a pty script running install.sh code
-  mkpty() { printf 'cd %q\n%s INSTALL_SH_NO_MAIN=1 bash -c '"'"'source ./install.sh; %s'"'"' %s\necho "rc=$?"\nstty -a\n' "$REPO" "$2" "$3" "$4" >"$1"; }
-  ptyrun() { (sleep 2; printf '%b' "$2") | timeout 20 script -qec "bash $1" /dev/null | tr -d '\r' | sed $'s/\e\\[[0-9;]*m//g'; }
+  # mkpty <file> <env/redirect prefix> <code after source>: a pty script running install.sh code;
+  # it writes its terminal's name to <file>.tty so ptyrun can tell when the question is reading
+  mkpty() { printf 'tty >%q\ncd %q\n%s INSTALL_SH_NO_MAIN=1 bash -c '"'"'source ./install.sh; %s'"'"' %s\necho "rc=$?"\nstty -a\n' "$1.tty" "$REPO" "$2" "$3" "$4" >"$1"; }
+  ptyrun() { rm -f "$1.tty"; type_when_reading "$1.tty" "$2" | timeout 20 script -qec "bash $1" /dev/null | tr -d '\r' | sed $'s/\e\\[[0-9;]*m//g'; }
   RA='term_setup; exec 4</dev/tty; read_answer a 4; echo "ANSWER=[$a]"'
   mkpty "$MN/plain" "" "$RA" ""
   out="$(ptyrun "$MN/plain" '\x03')"
